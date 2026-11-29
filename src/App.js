@@ -4930,7 +4930,7 @@ function Arreglos({ arreglos = [], onGuardar, onEliminar, onImprimir, esAdmin, p
                 {a.estatus === "terminado" && <button onClick={()=>marcarEntregado(a)} style={{border:"1px solid "+C.info+"88", background:"transparent", color:C.info, borderRadius:6, padding:"4px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>📦 Entregado</button>}
                 <button onClick={()=>onImprimir && onImprimir(a)} style={{border:"1px solid "+C.info+"88", background:"transparent", color:C.info, borderRadius:6, padding:"4px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>🖨️ Orden de trabajo</button>
                 <button onClick={()=>setEdit(a)} style={{border:"1px solid "+C.border, background:"transparent", color:C.muted, borderRadius:6, padding:"4px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>Editar</button>
-                {esAdmin && <button onClick={()=>{ if(window.confirm("¿Eliminar la orden #"+(a.folio||"")+"?")) onEliminar(a.id); }} style={{border:"1px solid "+C.danger+"55", background:"transparent", color:C.danger, borderRadius:6, padding:"4px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>Eliminar</button>}
+                {esAdmin && <button onClick={()=>onEliminar(a.id)} style={{border:"1px solid "+C.danger+"55", background:"transparent", color:C.danger, borderRadius:6, padding:"4px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>Anular</button>}
               </div>
             )}
           </div>
@@ -5544,7 +5544,7 @@ function Remisiones({ remisiones, onGuardar, onImprimir, onEliminar, esAdmin }) 
       <div style={{display:"flex", gap:10, flexWrap:"wrap", marginTop:10, alignItems:"center"}}>
         <button onClick={imprimir} style={{border:"1px solid "+C.border, borderRadius:10, cursor:"pointer", background:C.surface, color:C.text, padding:"11px 18px", fontSize:14, fontWeight:800, fontFamily:"inherit"}}>🖨️ Imprimir remisión</button>
         <button onClick={guardar} disabled={guardando} style={{border:"none", borderRadius:10, cursor:"pointer", background:C.accent, color:"#1a1d27", padding:"11px 22px", fontSize:14, fontWeight:800, fontFamily:"inherit", opacity:guardando?0.6:1}}>{guardando?"Guardando…":"Guardar"}</button>
-        {esAdmin && r.id && <button onClick={async()=>{ if(window.confirm("¿Eliminar esta remisión? No se puede deshacer.")){ await onEliminar(r.id); setR(null); } }} style={{border:"1px solid #c0392b55", borderRadius:10, cursor:"pointer", background:"transparent", color:"#c0392b", padding:"11px 16px", fontSize:13, fontWeight:700, fontFamily:"inherit", marginLeft:"auto"}}>Eliminar</button>}
+        {esAdmin && r.id && <button onClick={async()=>{ if(await onEliminar(r.id)) setR(null); }} style={{border:"1px solid #c0392b55", borderRadius:10, cursor:"pointer", background:"transparent", color:"#c0392b", padding:"11px 16px", fontSize:13, fontWeight:700, fontFamily:"inherit", marginLeft:"auto"}}>Anular</button>}
       </div>
       {!r.numero && <div style={{fontSize:11, color:C.muted, marginTop:8}}>El número de remisión se asigna automáticamente al guardar.</div>}
     </div>
@@ -10160,15 +10160,16 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
   };
   const eliminarRemision = async (id) => {
     // ISO: no se borra, se ANULA dejando rastro (quién, cuándo y motivo).
-    const motivo = window.prompt("Para ISO las remisiones no se borran: se ANULAN con registro.\n\nEscribe el motivo de la anulación:");
-    if (motivo === null) return;
-    if (!motivo.trim()) { alert("Debes indicar un motivo para anular."); return; }
+    const motivo = window.prompt("¿Anular esta remisión?\n\nPara ISO las remisiones no se borran: se ANULAN y se conservan con el motivo, quién y cuándo.\n\nEscribe el motivo de la anulación (o Cancelar para no anular):");
+    if (motivo === null) return false;
+    if (!motivo.trim()) { alert("Debes indicar un motivo para anular."); return false; }
     try {
       await updateDoc(doc(db, "remisiones", String(id)), {
         anulada: true, anuladaPor: usuario?.email || "", anuladaPorNombre: usuario?.displayName || usuario?.email || "",
         anuladaFecha: new Date().toISOString(), anuladaMotivo: motivo.trim(),
       });
-    } catch (e) { alert("Error al anular: " + e.message); }
+      return true;
+    } catch (e) { alert("Error al anular: " + e.message); return false; }
   };
   const imprimirRemision = (rem) => setRemisionPdf({ html: buildRemisionHtml(rem), titulo: "Remisión No. " + (rem.numero || ""), archivo: "Remision_" + (rem.numero || "nueva") + ".html" });
   const imprimirArreglo = (a) => setArregloPdf({ html: buildOrdenArregloHtml(a), titulo: "Orden de trabajo #" + (a.folio || ""), archivo: "OrdenArreglo_" + (a.folio || "nueva") + ".html" });
@@ -10205,7 +10206,7 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
   };
   const eliminarArreglo = async (id) => {
     // ISO: no se borra, se ANULA dejando rastro (quién, cuándo y motivo).
-    const motivo = window.prompt("Para ISO los arreglos no se borran: se ANULAN con registro.\n\nEscribe el motivo de la anulación:");
+    const motivo = window.prompt("¿Anular este arreglo?\n\nPara ISO los arreglos no se borran: se ANULAN y se conservan con el motivo, quién y cuándo.\n\nEscribe el motivo de la anulación (o Cancelar para no anular):");
     if (motivo === null) return;
     if (!motivo.trim()) { alert("Debes indicar un motivo para anular."); return; }
     try {
@@ -10730,14 +10731,21 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
       }
       form = { ...form, historial: [...(form.historial||[]), { etapa: form.etapa, fecha: new Date().toISOString(), nota }] };
     }
+    // Correo "Pedido recibido": la orden se crea vacía al tocar "+ Nueva orden", así que el aviso
+    // sale la PRIMERA vez que se guarda en etapa Nueva con correo del cliente. Se marca en la orden
+    // (avisoRecibido) para no repetirlo en guardados posteriores.
+    const enviarRecibido = form.etapa === "nueva" && !form.avisoRecibido && !form.clienteSinCorreo
+      && /^\S+@\S+\.\S+$/.test(String(form.correoCliente || "").trim());
+    if (enviarRecibido) form = { ...form, avisoRecibido: true };
     await guardarOrden(form);
+    if (enviarRecibido) notificarClienteCambioEtapa(form.id, "nueva");
     // El semáforo se recalcula solo (efecto reactivo sobre `ordenes`).
 // Registrar cambios en historial
 if (anterior) {
   // Se ignoran los campos que llevan su PROPIA bitácara sellada (liberación, retrabajos,
   // revisión, cambios del cliente, recepción, avisos) para no duplicar ni ensuciar el log.
   const camposIgnorar = ['historial', 'posiciones', 'id', 'creadoPor', 'creadoPorNombre', 'prendas', 'seguimientoToken',
-    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'recepcionesMaquila', 'avisosEnviados'];
+    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'recepcionesMaquila', 'avisosEnviados', 'avisoRecibido'];
   const cambios = [];
   const camposLegibles = {
     cliente: 'Cliente', etapa: 'Etapa', bordador: 'Bordador',
@@ -10824,8 +10832,8 @@ Object.keys(form).forEach(campo => {
         console.log("Error enviando notificación:", err);
       }
     }
-    // Avisar al CLIENTE por correo si cambió la etapa (independiente del vendedor).
-    if (anterior && anterior.etapa !== form.etapa) {
+    // Avisar al CLIENTE por correo si cambió la etapa (el "Pedido recibido" inicial se envía arriba).
+    if (anterior && anterior.etapa !== form.etapa && !enviarRecibido) {
       notificarClienteCambioEtapa(form.id, form.etapa);
     }
   };
@@ -10844,6 +10852,16 @@ Object.keys(form).forEach(campo => {
     copia.etapa = "nueva";
     copia.bordador = "";
     copia.liberada = false;
+    copia.fechaLiberada = null;
+    // ISO: los registros de calidad pertenecen a la orden original; la copia empieza en blanco.
+    copia.liberacion = { conteo:false, tallas:false, bordado:false, nota:"", liberadoPor:"", liberadoPorNombre:"", fecha:"" };
+    copia.retrabajos = [];
+    copia.revisionPedido = { capacidad:false, insumos:false, fecha:false, nota:"", revisadoPor:"", revisadoPorNombre:"", fechaRev:"" };
+    copia.cambiosCliente = [];
+    copia.recepcionesMaquila = [];
+    copia.mermas = [];
+    delete copia.avisosEnviados;
+    delete copia.avisoRecibido;
     copia.creadoPor = usuario.email;
     copia.creadoPorNombre = usuario.displayName || usuario.email;
     copia.historial = [{ etapa:"nueva", fecha: new Date().toISOString(), nota: "Duplicada de orden #"+(orig.numero||"")+" por "+(usuario.displayName||usuario.email) }];

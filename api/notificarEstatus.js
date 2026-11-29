@@ -45,6 +45,12 @@ const ETAPAS = {
     mensaje: "Tu pedido está en la revisión final de calidad. Ya casi está listo para entregarse.",
     color: "#f5a623",
   },
+  liberado: {
+    titulo: "Tu pedido está listo para entrega",
+    encabezado: "Listo para entrega",
+    mensaje: "¡Buenas noticias! Tu pedido pasó la revisión final de calidad y ya está listo para entregarse.",
+    color: "#16a34a",
+  },
   entregada: {
     titulo: "Tu pedido fue entregado",
     encabezado: "¡Entregado!",
@@ -160,6 +166,14 @@ module.exports = async (req, res) => {
       console.log("Resend error:", r.status, data);
       return res.status(502).json({ error: "No se pudo enviar el correo", detalle: data });
     }
+    // ISO: deja registro dentro de la orden de cada aviso enviado (a quién, qué etapa, cuándo, id Resend).
+    try {
+      await db.collection("ordenes").doc(String(ordenId)).update({
+        avisosEnviados: admin.firestore.FieldValue.arrayUnion({
+          etapa, correo, resendId: (data && data.id) || "", fecha: new Date().toISOString(),
+        }),
+      });
+    } catch (e) { console.log("no se pudo registrar el aviso en la orden:", e); }
     return res.status(200).json({ ok: true, id: data.id, to: correo });
   } catch (e) {
     console.log("notificarEstatus error:", e);

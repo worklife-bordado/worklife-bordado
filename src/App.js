@@ -1071,10 +1071,30 @@ function comprometidaProduccion(o) {
   if (o.liberada === false) return false;
   return o.etapa !== "nueva";
 }
-// Cola comprometida = piezas de las órdenes en NUEVA o EN BORDADO ya liberadas a producción.
-function colaProduccion(ordenes) {
+// ── Dos semáforos: BORDADO (Bordado, Aplicación) e IMPRESIÓN (DTF, Vinil, Serigrafía, Sublimado).
+// La técnica se toma de las posiciones de la orden. Una orden mixta ocupa ambos procesos y
+// cuenta en las dos colas. Sin técnica capturada → cuenta como bordado (comportamiento previo).
+const TEC_IMPRESION = ["dtf", "vinil", "vinil textil", "serigrafía", "serigrafia", "sublimado"];
+function esTecImpresion(t) { return TEC_IMPRESION.includes(String(t || "").trim().toLowerCase()); }
+function procesosOrden(o) {
+  let bord = false, imp = false;
+  Object.values((o && o.posiciones) || {}).forEach(p => {
+    if (!p) return;
+    const t = String(p.tecnica || "").trim();
+    if (!t) { if (p.logoImg || p.logotipos) bord = true; return; }
+    if (esTecImpresion(t)) imp = true; else bord = true;
+  });
+  if (!bord && !imp) bord = true;
+  return { bord, imp };
+}
+// Capacidad de impresión guardada en el mismo doc de config (impLv / impSab).
+function capImpDe(cap) { return { lv: cap && cap.impLv, sab: cap && cap.impSab }; }
+// Cola comprometida = piezas de las órdenes en NUEVA o EN BORDADO ya liberadas a producción,
+// solo de las que usan el proceso indicado ("bordado" | "impresion").
+function colaProduccion(ordenes, tipo) {
+  const k = tipo === "impresion" ? "imp" : "bord";
   return (ordenes || [])
-    .filter(o => (o.etapa === "nueva" || o.etapa === "bordado") && comprometidaProduccion(o))
+    .filter(o => (o.etapa === "nueva" || o.etapa === "bordado") && comprometidaProduccion(o) && procesosOrden(o)[k])
     .reduce((s, o) => s + piezasOrden(o), 0);
 }
 // Semáforo sugerido: el color más rápido cuya capacidad alcance a cubrir la cola.
@@ -1120,30 +1140,43 @@ function duracionEntreHoras(inicio, fin) {
 
 function Semaforo({ semaforo, info }) {
   const SEMAFOROS = [
-    { id:"verde",    label:"10 días",  sub:"Tiempo de entrega",  color:"#4caf7d", bg:"#4caf7d22" },
-    { id:"amarillo", label:"15 días",  sub:"Tiempo de entrega",  color:"#f5c623", bg:"#f5c62322" },
-    { id:"naranja",  label:"20 días",  sub:"Tiempo de entrega",  color:"#f5a623", bg:"#f5a62322" },
-    { id:"rojo",     label:"25 días",  sub:"Tiempo de entrega",  color:"#c0392b", bg:"#c0392b22" },
-    { id:"guinda",   label:"30 días",  sub:"Tiempo de entrega",  color:"#7b0d1e", bg:"#7b0d1e22" },
+    { id:"verde",    label:"10 días",  color:"#4caf7d", bg:"#4caf7d22" },
+    { id:"amarillo", label:"15 días",  color:"#f5c623", bg:"#f5c62322" },
+    { id:"naranja",  label:"20 días",  color:"#f5a623", bg:"#f5a62322" },
+    { id:"rojo",     label:"25 días",  color:"#c0392b", bg:"#c0392b22" },
+    { id:"guinda",   label:"30 días",  color:"#7b0d1e", bg:"#7b0d1e22" },
   ];
-  const actual = SEMAFOROS.find(s => s.id === semaforo) || SEMAFOROS[0];
-  const sub = (info && info.cola != null)
-    ? "🔄 Automático · cola " + info.cola + " pzas · capacidad " + info.capacidad + " en " + info.dias + " días hábiles"
-    : "Automático · se calcula con la carga de trabajo";
+  const imp = (info && info.impresion) || null;
+  const luces = [
+    { titulo:"🧵 Bordado", valor: semaforo, d: info, quien:"el bordador" },
+    { titulo:"🖨️ Impresión", valor: imp ? imp.valor : null, d: imp, quien:"impresión", nota:"Serigrafía · Vinil · DTF · Sublimado" },
+  ];
   return (
-    <div style={{background:actual.bg,border:"2px solid "+actual.color,borderRadius:12,padding:"14px 20px",marginBottom:20}}>
-      <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-        <div style={{width:20,height:20,borderRadius:"50%",background:actual.color,flexShrink:0}}></div>
-        <div style={{flex:1}}>
-          <div style={{fontSize:15,fontWeight:800,color:actual.color}}>Tiempo de entrega estimado: {actual.label} hábiles</div>
-          <div style={{fontSize:12,color:"#888"}}>{sub}</div>
-        </div>
-      </div>
-      {info && info.saturado && (
-        <div style={{marginTop:10,background:"#7b0d1e22",border:"1px solid #7b0d1e",borderRadius:8,padding:"8px 12px",fontSize:12.5,fontWeight:700,color:"#e5484d"}}>
-          ⚠️ Taller saturado: la carga comprometida ({info.cola} pzas) excede lo que el bordador puede en 30 días hábiles. Considera reprogramar o avisar al cliente.
-        </div>
-      )}
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:12,marginBottom:20}}>
+      {luces.map(l => {
+        const actual = SEMAFOROS.find(s => s.id === l.valor) || SEMAFOROS[0];
+        const listo = l.d && l.d.cola != null;
+        const sub = listo
+          ? "🔄 Automático · cola " + l.d.cola + " pzas · capacidad " + l.d.capacidad + " en " + l.d.dias + " días hábiles"
+          : "Automático · se calcula con la carga de trabajo";
+        return (
+          <div key={l.titulo} style={{background:actual.bg,border:"2px solid "+actual.color,borderRadius:12,padding:"12px 16px"}}>
+            <div style={{display:"flex",alignItems:"center",gap:12}}>
+              <div style={{width:20,height:20,borderRadius:"50%",background:actual.color,flexShrink:0}}></div>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:11,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:1}}>{l.titulo}{l.nota && <span style={{fontWeight:600,textTransform:"none",letterSpacing:0}}> · {l.nota}</span>}</div>
+                <div style={{fontSize:15,fontWeight:800,color:actual.color}}>Entrega estimada: {actual.label} hábiles</div>
+                <div style={{fontSize:12,color:"#888"}}>{sub}</div>
+              </div>
+            </div>
+            {l.d && l.d.saturado && (
+              <div style={{marginTop:10,background:"#7b0d1e22",border:"1px solid #7b0d1e",borderRadius:8,padding:"8px 12px",fontSize:12.5,fontWeight:700,color:"#e5484d"}}>
+                ⚠️ Saturado: la carga comprometida ({l.d.cola} pzas) excede lo que {l.quien} puede en 30 días hábiles. Considera reprogramar o avisar al cliente.
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1152,6 +1185,8 @@ function Semaforo({ semaforo, info }) {
 function ConfigSemaforo({ onCargar, onGuardar, onBack }) {
   const [lv, setLv] = useState(String(CAP_LV));
   const [sab, setSab] = useState(String(CAP_SAB));
+  const [impLv, setImpLv] = useState(String(CAP_LV));
+  const [impSab, setImpSab] = useState(String(CAP_SAB));
   const [cargando, setCargando] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [msg, setMsg] = useState("");
@@ -1160,15 +1195,18 @@ function ConfigSemaforo({ onCargar, onGuardar, onBack }) {
       const cfg = await onCargar();
       if (cfg && Number(cfg.lv) > 0) setLv(String(cfg.lv));
       if (cfg && Number(cfg.sab) >= 0) setSab(String(cfg.sab));
+      if (cfg && Number(cfg.impLv) > 0) setImpLv(String(cfg.impLv));
+      if (cfg && cfg.impSab != null && Number(cfg.impSab) >= 0) setImpSab(String(cfg.impSab));
       setCargando(false);
     })();
   }, []);
   const guardar = async () => {
     const nLv = parseInt(lv, 10), nSab = parseInt(sab, 10);
-    if (!(nLv > 0)) { alert("La capacidad de lunes a viernes debe ser un número mayor a 0."); return; }
-    if (!(nSab >= 0)) { alert("La capacidad del sábado no puede ser negativa."); return; }
+    const nILv = parseInt(impLv, 10), nISab = parseInt(impSab, 10);
+    if (!(nLv > 0) || !(nILv > 0)) { alert("La capacidad de lunes a viernes debe ser un número mayor a 0 (bordado e impresión)."); return; }
+    if (!(nSab >= 0) || !(nISab >= 0)) { alert("La capacidad del sábado no puede ser negativa."); return; }
     setGuardando(true);
-    try { await onGuardar({ lv: nLv, sab: nSab }); setMsg("✓ Capacidad guardada y semáforo recalculado con los nuevos valores."); setTimeout(() => setMsg(""), 5000); }
+    try { await onGuardar({ lv: nLv, sab: nSab, impLv: nILv, impSab: nISab }); setMsg("✓ Capacidad guardada y semáforos recalculados con los nuevos valores."); setTimeout(() => setMsg(""), 5000); }
     catch (e) { alert("No se pudo guardar: " + (e.message || e)); }
     setGuardando(false);
   };
@@ -1185,12 +1223,16 @@ function ConfigSemaforo({ onCargar, onGuardar, onBack }) {
     <div style={{maxWidth:640, margin:"0 auto", padding:"0 4px"}}>
       <button onClick={onBack} style={{border:"none", background:"transparent", color:C.accent, fontSize:14, fontWeight:700, cursor:"pointer", fontFamily:"inherit", padding:"6px 0", marginBottom:8}}>← Volver</button>
       <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:14, padding:"22px 24px"}}>
-        <div style={{fontSize:18, fontWeight:800, color:C.text, marginBottom:4}}>⚙️ Configuración del semáforo</div>
+        <div style={{fontSize:18, fontWeight:800, color:C.text, marginBottom:4}}>⚙️ Configuración de los semáforos</div>
         <div style={{fontSize:13, color:C.muted, marginBottom:20, lineHeight:1.5}}>
-          Capacidad de producción del bordador. El semáforo se calcula solo con estos datos; ajústalos si aumenta o disminuye la producción diaria. El domingo no cuenta (no se trabaja).
+          Hay dos semáforos: <b>Bordado</b> (bordado y aplicación) e <b>Impresión</b> (serigrafía, vinil, DTF y sublimado). Cada orden cuenta en uno u otro según la técnica de sus posiciones; si lleva ambas, cuenta en los dos. Ajusta la capacidad si aumenta o disminuye la producción diaria. El domingo no cuenta.
         </div>
+        <div style={{fontSize:14, fontWeight:800, color:C.text, margin:"4px 0 12px"}}>🧵 Bordado</div>
         {campo("Lunes a viernes", lv, setLv, "Piezas que el bordador deja listas en un día normal.")}
         {campo("Sábado", sab, setSab, "Normalmente medio día, así que menos que un día entre semana.")}
+        <div style={{fontSize:14, fontWeight:800, color:C.text, margin:"20px 0 12px", paddingTop:16, borderTop:"1px solid "+C.border}}>🖨️ Impresión <span style={{fontSize:12, fontWeight:600, color:C.muted}}>· serigrafía, vinil, DTF y sublimado</span></div>
+        {campo("Lunes a viernes", impLv, setImpLv, "Piezas impresas que quedan listas en un día normal (las tres técnicas juntas).")}
+        {campo("Sábado", impSab, setImpSab, "Piezas impresas el sábado.")}
         <div style={{display:"flex", alignItems:"center", gap:14, marginTop:8}}>
           <button disabled={guardando || cargando} onClick={guardar}
             style={{border:"none", borderRadius:10, cursor:(guardando||cargando)?"default":"pointer", background:C.accent, color:"#fff", padding:"12px 20px", fontSize:14, fontWeight:800, fontFamily:"inherit", opacity:(guardando||cargando)?0.6:1}}>
@@ -1199,7 +1241,7 @@ function ConfigSemaforo({ onCargar, onGuardar, onBack }) {
           {msg && <span style={{fontSize:13, fontWeight:700, color:"#4caf7d"}}>{msg}</span>}
         </div>
         <div style={{marginTop:18, paddingTop:16, borderTop:"1px solid "+C.border, fontSize:12, color:C.muted, lineHeight:1.5}}>
-          Al guardar, el semáforo se recalcula al instante con la carga de trabajo actual y esta capacidad nueva. Si dejas los campos como estaban, no cambia nada.
+          Al guardar, los semáforos se recalculan al instante con la carga de trabajo actual y esta capacidad nueva. Si dejas los campos como estaban, no cambia nada.
         </div>
       </div>
     </div>
@@ -1624,7 +1666,7 @@ function DropdownBordador({ value, opciones, onSelect, onAgregar, disabled, pued
   );
 }
 
-function Detalle({ orden, usuario, rol, puedeEditar, puedeEditarSeguimiento, onSave, onBack, onDelete, onDuplicar, bordadores = [], onAgregarBordador, catalogoLogos = [], usuariosRoles = {}, onGenerarEnvio, onLiberar, semaforo, ordenes = [] }) {
+function Detalle({ orden, usuario, rol, puedeEditar, puedeEditarSeguimiento, onSave, onBack, onDelete, onDuplicar, bordadores = [], onAgregarBordador, catalogoLogos = [], usuariosRoles = {}, onGenerarEnvio, onLiberar, semaforo, semaforoImp, ordenes = [] }) {
   const [pdfHtml, setPdfHtml] = useState(null);
   const [form, setForm] = useState(() => {
   const o = JSON.parse(JSON.stringify(orden));
@@ -1899,8 +1941,12 @@ if (id === "entregada" && form.etapa === "bordado") {
     {id:"chat",l:"💬 Chat"},{id:"historial",l:"Historial"},
   ];
   // Guardarraíl de fecha: fecha mínima realista = hoy + días hábiles del semáforo actual.
-  const diasEntregaTaller = diasSemaforo(semaforo || "verde");
-  const fechaMinEntregaISO = fechaMinimaEntregaISO(semaforo || "verde");
+  // Con dos semáforos: usa el de los procesos que lleva la orden (si lleva ambos, el más lento).
+  const procOrden = procesosOrden(form);
+  const diasEntregaTaller = Math.max(procOrden.bord ? diasSemaforo(semaforo || "verde") : 0,
+                                     procOrden.imp ? diasSemaforo(semaforoImp || "verde") : 0) || diasSemaforo(semaforo || "verde");
+  const procLbl = procOrden.bord && procOrden.imp ? "bordado + impresión" : procOrden.imp ? "impresión" : "bordado";
+  const fechaMinEntregaISO = isoLocalFecha(sumarDiasHabiles(new Date(), diasEntregaTaller));
   const fechaMuyPronto = !!(form.fechaRequerida && form.fechaRequerida < fechaMinEntregaISO);
   const fmtFechaMin = (() => { const p = fechaMinEntregaISO.split("-"); return p[2] + "/" + p[1] + "/" + p[0]; })();
   const fmtFechaReq = () => { if (!form.fechaRequerida) return ""; const p = form.fechaRequerida.split("-"); return p[2] + "/" + p[1] + "/" + p[0]; };
@@ -1915,6 +1961,15 @@ const validarYGuardar = async (cb) => {
         (!form.noCotizacion ? "• No. Cotización / Pedido Odoo\n" : "") +
         (!correoOk ? "• Correo del cliente (o marca \"El cliente no tiene correo\")\n" : ""));
       return;
+    }
+    // Técnica obligatoria en cada posición con logo: con ella se decide si la orden cuenta en el
+    // semáforo de Bordado o en el de Impresión. Solo en órdenes activas (no bloquea históricas).
+    if (puedeEditar && !["entregada", "cancelada"].includes(form.etapa)) {
+      const sinTec = POSICIONES.filter(p => { const v = (form.posiciones || {})[p.key]; return v && v.logoImg && !String(v.tecnica || "").trim(); });
+      if (sinTec.length) {
+        alert("Falta la TÉCNICA en " + (sinTec.length === 1 ? "la posición" : "las posiciones") + ": " + sinTec.map(p => p.label).join(", ") + ".\n\nSe necesita para calcular el semáforo correcto (Bordado o Impresión). Captúrala en la pestaña Posiciones.");
+        return;
+      }
     }
     // Aviso (no bloqueante) si la revisión del pedido (ISO) está incompleta.
     if (puedeEditar) {
@@ -1933,7 +1988,7 @@ const validarYGuardar = async (cb) => {
     }
     // Aviso (no bloqueante) si la fecha prometida es antes de lo que el taller puede hoy.
     if (fechaMuyPronto) {
-      if (!window.confirm("⚠️ La fecha requerida que pusiste (" + fmtFechaReq() + ") es ANTES del tiempo de entrega actual del taller.\n\nEl semáforo está en " + diasEntregaTaller + " días hábiles, así que la fecha mínima realista es " + fmtFechaMin + ".\n\n¿Guardar de todos modos?")) return;
+      if (!window.confirm("⚠️ La fecha requerida que pusiste (" + fmtFechaReq() + ") es ANTES del tiempo de entrega actual del taller.\n\nEl semáforo de " + procLbl + " está en " + diasEntregaTaller + " días hábiles, así que la fecha mínima realista es " + fmtFechaMin + ".\n\n¿Guardar de todos modos?")) return;
     }
     try {
       await cb();
@@ -2030,7 +2085,7 @@ await setDoc(doc(db, "solicitudesFirma", token), {
         ) : (
           <div style={{background:C.accentGlow,border:"1px solid "+C.accent,borderRadius:8,padding:"10px 14px",marginBottom:16,fontSize:13,color:C.accent,display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
             <span>⏳ <b>Pendiente de liberar</b> — Seguimiento NO ve esta orden todavía. Cuando esté completa y autorizada por el cliente, márcala lista.</span>
-            <Btn onClick={async () => { if (fechaMuyPronto && !window.confirm("⚠️ Esta orden promete entrega el " + fmtFechaReq() + ", ANTES de lo que el taller puede hoy (semáforo en " + diasEntregaTaller + " días hábiles; mínimo " + fmtFechaMin + ").\n\nAl liberarla entra a producción con esa fecha. ¿Liberar de todos modos?")) return; const f = { ...form, liberada:true, fechaLiberada: new Date().toISOString(), historial:[...(form.historial||[]),{etapa:form.etapa,fecha:new Date().toISOString(),nota:"Liberada para producción"}] }; setForm(f); await onSave(f); if (onLiberar) await onLiberar(f); }} size="sm">✅ Marcar lista para trabajar</Btn>
+            <Btn onClick={async () => { if (fechaMuyPronto && !window.confirm("⚠️ Esta orden promete entrega el " + fmtFechaReq() + ", ANTES de lo que el taller puede hoy (semáforo de " + procLbl + " en " + diasEntregaTaller + " días hábiles; mínimo " + fmtFechaMin + ").\n\nAl liberarla entra a producción con esa fecha. ¿Liberar de todos modos?")) return; const f = { ...form, liberada:true, fechaLiberada: new Date().toISOString(), historial:[...(form.historial||[]),{etapa:form.etapa,fecha:new Date().toISOString(),nota:"Liberada para producción"}] }; setForm(f); await onSave(f); if (onLiberar) await onLiberar(f); }} size="sm">✅ Marcar lista para trabajar</Btn>
           </div>
         )
       )}
@@ -2083,7 +2138,7 @@ await setDoc(doc(db, "solicitudesFirma", token), {
           <Inp label="No. Cotización / Pedido Odoo *" value={form.noCotizacion} onChange={v => upd("noCotizacion", v)}/>
           <Inp label="Total piezas del pedido (Odoo)" value={form.totalPedido||""} onChange={v => upd("totalPedido", (v||"").replace(/\D/g,""))}/>
           <div style={{gridColumn:"1/-1", background: fechaMuyPronto ? "#e5484d18" : C.surface, border:"1px solid "+(fechaMuyPronto ? "#e5484d" : C.border), borderRadius:8, padding:"9px 12px", fontSize:12.5, color: fechaMuyPronto ? "#e5484d" : C.muted, display:"flex", alignItems:"center", gap:8, flexWrap:"wrap"}}>
-            <span>⏱️ Entrega actual del taller: <b style={{color: fechaMuyPronto ? "#e5484d" : C.text}}>{diasEntregaTaller} días hábiles</b> · fecha mínima sugerida: <b style={{color: fechaMuyPronto ? "#e5484d" : C.text}}>{fmtFechaMin}</b>.</span>
+            <span>⏱️ Entrega actual ({procLbl}): <b style={{color: fechaMuyPronto ? "#e5484d" : C.text}}>{diasEntregaTaller} días hábiles</b> · fecha mínima sugerida: <b style={{color: fechaMuyPronto ? "#e5484d" : C.text}}>{fmtFechaMin}</b>.</span>
             {fechaMuyPronto && <span style={{fontWeight:800}}>⚠ La fecha que pusiste es antes de eso — el taller podría no cumplirla.</span>}
           </div>
           <div style={{gridColumn:"1/-1"}}><Textarea label="Comentarios variaciones autorizadas del logotipo" value={form.comentariosLogo} onChange={v => upd("comentariosLogo", v)} rows={2}/></div>
@@ -2183,7 +2238,7 @@ await setDoc(doc(db, "solicitudesFirma", token), {
                 {["tecnica","medida","colores"].map(f => (
                   f === "tecnica" ? (
                     <select key={f} value={pos[f]||""} onChange={e => updPos(p.key, f, e.target.value)} style={campoStyle}>
-                      <option value="">— Técnica —</option>
+                      <option value="">— Técnica * —</option>
                       {TECNICAS.map(t => <option key={t} value={t}>{t}</option>)}
                       {pos.tecnica && !TECNICAS.includes(pos.tecnica) ? <option value={pos.tecnica}>{pos.tecnica}</option> : null}
                     </select>
@@ -9838,20 +9893,25 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     if (!(rol === "admin" || rol === "seguimiento")) return;
     if (capSemaforo === null) return;              // esperar a que la capacidad se resuelva
     if (!ordenes || ordenes.length === 0) return;  // esperar a que carguen las órdenes (evita escribir cola 0 en blanco)
-    const s = semaforoAuto(colaProduccion(ordenes), new Date(), capSemaforo);
-    const firma = s.id + "|" + s.cola + "|" + s.capacidad + "|" + (s.saturado ? 1 : 0);
+    const s = semaforoAuto(colaProduccion(ordenes, "bordado"), new Date(), capSemaforo);
+    const si = semaforoAuto(colaProduccion(ordenes, "impresion"), new Date(), capImpDe(capSemaforo));
+    const firma = s.id + "|" + s.cola + "|" + s.capacidad + "|" + (s.saturado ? 1 : 0)
+      + "#" + si.id + "|" + si.cola + "|" + si.capacidad + "|" + (si.saturado ? 1 : 0);
     if (ultimoSemaforoRef.current === firma) return; // ya lo escribimos en esta sesión
     // Si el valor ya persistido coincide, no reescribir (evita escrituras redundantes).
+    const pi = (semaforoInfo && semaforoInfo.impresion) || {};
     if (semaforoInfo && semaforoInfo.valor === s.id && semaforoInfo.cola === s.cola
-        && semaforoInfo.capacidad === s.capacidad && !!semaforoInfo.saturado === !!s.saturado) {
+        && semaforoInfo.capacidad === s.capacidad && !!semaforoInfo.saturado === !!s.saturado
+        && pi.valor === si.id && pi.cola === si.cola && pi.capacidad === si.capacidad && !!pi.saturado === !!si.saturado) {
       ultimoSemaforoRef.current = firma; return;
     }
     ultimoSemaforoRef.current = firma;
     (async () => {
       try {
         await setDoc(doc(db, "config", "semaforo"), {
-          valor: s.id, auto: true, cola: s.cola, dias: s.dias, capacidad: s.capacidad,
-          saturado: s.saturado, actualizado: new Date().toISOString(), actualizadoPor: usuario.email,
+          valor: s.id, auto: true, cola: s.cola, dias: s.dias, capacidad: s.capacidad, saturado: s.saturado,
+          impresion: { valor: si.id, cola: si.cola, dias: si.dias, capacidad: si.capacidad, saturado: si.saturado },
+          actualizado: new Date().toISOString(), actualizadoPor: usuario.email,
         }, { merge: true });
       } catch (e) {}
     })();
@@ -9860,9 +9920,9 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
   const cargarCfgSemaforo = async () => {
     try { const cfg = await getDoc(doc(db, "config", "semaforoCfg")); return cfg.exists() ? cfg.data() : null; } catch (e) { return null; }
   };
-  const guardarCfgSemaforo = async ({ lv, sab }) => {
-    await setDoc(doc(db, "config", "semaforoCfg"), { lv, sab, actualizado: new Date().toISOString(), actualizadoPor: usuario.email }, { merge: true });
-    setCapSemaforo({ lv, sab }); // el efecto reactivo del semáforo recalcula con la capacidad nueva
+  const guardarCfgSemaforo = async ({ lv, sab, impLv, impSab }) => {
+    await setDoc(doc(db, "config", "semaforoCfg"), { lv, sab, impLv, impSab, actualizado: new Date().toISOString(), actualizadoPor: usuario.email }, { merge: true });
+    setCapSemaforo({ lv, sab, impLv, impSab }); // el efecto reactivo del semáforo recalcula con la capacidad nueva
   };
 
   // ── Lista de bordadores (config) ──────────────────────────────────────────
@@ -11646,6 +11706,7 @@ const cancelar = async (id) => {
           usuariosRoles={rolesActivos}
           onGenerarEnvio={(rol === "admin" || rol === "seguimiento") ? prepararEnvioDesdeOrden : null}
           semaforo={semaforo}
+          semaforoImp={(semaforoInfo && semaforoInfo.impresion && semaforoInfo.impresion.valor) || "verde"}
           ordenes={ordenes}
         />
       )}

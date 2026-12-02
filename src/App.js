@@ -2089,18 +2089,13 @@ const validarYGuardar = async (cb) => {
         return;
       }
     }
-    // Ponchado: ventas debe indicar, en cada posición de bordado, si requiere ponchado nuevo.
+    // Ponchado: se puede GUARDAR incompleto (aviso), pero NO se puede LIBERAR (lo bloquea el botón de liberar).
     if (puedeEditar && form.etapa === "nueva") {
       const pe = ponchadoEstado(form);
-      if (pe.aplica && !pe.completo) {
-        alert("Indica si se requiere PONCHADO NUEVO en: " + pe.faltan.map(p => p.label).join(", ") + ".\n\nEstá en la pestaña Información, sección \"Ponchado\". Así Seguimiento lo pide a tiempo y no hasta la hora de bordar.");
-        return;
-      }
-      const fd = ponchadoFaltantesDetalle(form);
-      if (fd.length) {
-        alert("Para el PONCHADO NUEVO completa:\n• " + fd.join("\n• ") + "\n\nSube el archivo del diseño e indica medida y colores (pestaña Información, sección \"Ponchado\").");
-        return;
-      }
+      const pend = [];
+      if (pe.aplica && !pe.completo) pend.push("Indicar si requiere ponchado nuevo en: " + pe.faltan.map(p => p.label).join(", "));
+      ponchadoFaltantesDetalle(form).forEach(x => pend.push(x));
+      if (pend.length && !window.confirm("🪡 Ponchado incompleto:\n• " + pend.join("\n• ") + "\n\nPuedes guardar, pero NO podrás liberar la orden a producción hasta completarlo (pestaña Información, sección \"Ponchado\").\n\n¿Guardar así?")) return;
     }
     // Fecha reprogramada por atraso: el motivo es obligatorio (lo recibe el vendedor).
     if (form.fechaReprogramada && form.fechaReprogramada !== ((orden && orden.fechaReprogramada) || "")) {

@@ -7,6 +7,7 @@ import { initializeApp } from "firebase/app";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, onSnapshot, doc, setDoc, updateDoc, serverTimestamp, getDoc, getDocs, query, where, addDoc, orderBy, deleteDoc, runTransaction, Timestamp, limit } from "firebase/firestore";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "firebase/auth";
 import { getMessaging, getToken, onMessage } from "firebase/messaging";
+import { getStorage, ref as sRef, uploadBytes, getDownloadURL } from "firebase/storage";
 
 const firebaseConfig = {
   apiKey:            "AIzaSyAXCwSRQiIr4otv6I3kJVz7IzdgvV8yxxA",
@@ -18,6 +19,7 @@ const firebaseConfig = {
 };
 
 const firebaseApp = initializeApp(firebaseConfig);
+const storage = getStorage(firebaseApp);   // archivos para ponchado (se suben desde la orden)
 const messaging = getMessaging(firebaseApp);
 onMessage(messaging, (payload) => {
   const { title, body } = payload.notification;
@@ -1087,6 +1089,91 @@ function procesosOrden(o) {
   if (!bord && !imp) bord = true;
   return { bord, imp };
 }
+// ── Ponchado nuevo ──────────────────────────────────────────────────────────
+// Ventas indica, por cada posición de BORDADO con logo, si el diseño requiere ponchado nuevo
+// o ya existe. Seguimiento marca cuándo lo solicitó y cuándo lo recibió (con nombre y fecha).
+const TEC_BORDADO_PONCH = ["bordado", "aplicación", "aplicacion"];
+function posicionesBordado(o) {
+  return POSICIONES.filter(p => { const v = ((o && o.posiciones) || {})[p.key]; return v && v.logoImg && TEC_BORDADO_PONCH.includes(String(v.tecnica || "").trim().toLowerCase()); });
+}
+function ponchadoEstado(o) {
+  const pb = posicionesBordado(o);
+  const P = (o && o.ponchado) || {};
+  const r = P.pos || {};
+  const faltan = pb.filter(p => !r[p.key]);
+  const nuevos = pb.filter(p => r[p.key] === "nuevo");
+  return {
+    aplica: pb.length > 0, pb, faltan, nuevos, completo: pb.length > 0 && faltan.length === 0,
+    requiere: nuevos.length > 0, solicitado: !!P.solicitado, recibido: !!P.recibido,
+    pendiente: nuevos.length > 0 && !P.recibido,
+  };
+}
+// Para cada posición con ponchado nuevo se exige: archivo, medida y colores.
+function ponchadoFaltantesDetalle(o) {
+  const pe = ponchadoEstado(o);
+  const det = ((o && o.ponchado) || {}).det || {};
+  return pe.nuevos.map(p => {
+    const d = det[p.key] || {}; const f = [];
+    if (!(d.archivo && d.archivo.url)) f.push("archivo");
+    if (!String(d.medida || "").trim()) f.push("medida");
+    if (!String(d.colores || "").trim()) f.push("colores");
+    return f.length ? p.label + " (falta " + f.join(", ") + ")" : null;
+  }).filter(Boolean);
+}
+// PDF (HTML imprimible) con la guía de ponchado para el bordador: logo/diseño + medida + colores.
+function buildPonchadoHtml(o) {
+  const pe = ponchadoEstado(o);
+  const P = (o && o.ponchado) || {};
+  const det = P.det || {};
+  const e = escHtml;
+  const prendas = (o.prendas || []).filter(p => p.descripcion || p.tipo).map(p => e([p.tipo, p.descripcion].filter(Boolean).join(" — "))).join("<br>") || "—";
+  const bloques = pe.nuevos.map(p => {
+    const v = (o.posiciones || {})[p.key] || {};
+    const d = det[p.key] || {};
+    const a = d.archivo || {};
+    const img = (a.url && /^image\//.test(a.tipo || "")) ? a.url : (v.logoImg || "");
+    return `<div class="blk">
+      <div class="img">${img ? `<img src="${e(img)}">` : `<div class="sin">Sin vista previa — ver archivo adjunto</div>`}</div>
+      <table>
+        <tr><th>Posición</th><td>${e(p.label)}</td></tr>
+        <tr><th>Logotipo</th><td>${e(v.logotipos || "—")}</td></tr>
+        <tr><th>Técnica</th><td>${e(v.tecnica || "Bordado")}</td></tr>
+        <tr><th>Medida</th><td class="big">${e(d.medida || "—")}</td></tr>
+        <tr><th>Colores / hilos</th><td class="big">${e(d.colores || "—")}</td></tr>
+        <tr><th>Indicaciones</th><td>${e(d.notas || "—")}</td></tr>
+        <tr><th>Archivo fuente</th><td>${a.nombre ? e(a.nombre) + (a.url ? ` · <a href="${e(a.url)}">descargar</a>` : "") : "—"}</td></tr>
+      </table>
+    </div>`;
+  }).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Ponchado orden ${e(o.numero || "")}</title>
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:24px;font-size:13px}
+    h1{font-size:20px;margin:0 0 4px} .sub{color:#555;margin-bottom:14px}
+    .hdr{display:flex;justify-content:space-between;border-bottom:3px solid #111;padding-bottom:10px;margin-bottom:14px}
+    table.meta{margin-bottom:4px} .meta td{padding:3px 18px 3px 0;border:none}
+    .blk{display:flex;gap:18px;border:1px solid #bbb;border-radius:8px;padding:14px;margin:14px 0;page-break-inside:avoid}
+    .img{flex:0 0 260px;display:flex;align-items:center;justify-content:center;background:#f4f4f4;border-radius:6px;min-height:200px}
+    .img img{max-width:250px;max-height:250px;object-fit:contain}
+    .sin{color:#777;font-size:12px;text-align:center;padding:10px}
+    table{border-collapse:collapse;flex:1} th{text-align:left;background:#eee;width:120px;padding:6px 8px;border:1px solid #ccc;font-size:12px}
+    td{padding:6px 8px;border:1px solid #ccc} td.big{font-size:15px;font-weight:bold}
+    .pie{margin-top:18px;color:#555;font-size:11px}
+    @media print{body{margin:12mm}}
+  </style></head><body>
+  <div class="hdr"><div><h1>Guía de ponchado</h1><div class="sub">WORK-LIFE Uniformes</div></div>
+  <div style="text-align:right"><div style="font-size:22px;font-weight:bold">Orden #${e(o.numero || "—")}</div><div>${e(new Date().toLocaleDateString("es-MX"))}</div></div></div>
+  <table class="meta"><tr><td><b>Cliente:</b> ${e(o.cliente || "—")}</td><td><b>Fecha requerida:</b> ${e(String(o.fechaReprogramada || o.fechaRequerida || "—").split("-").reverse().join("/"))}</td></tr>
+  <tr><td><b>Vendedor:</b> ${e(o.creadoPorNombre || o.creadoPor || "—")}</td><td><b>Prendas:</b> ${prendas}</td></tr></table>
+  ${bloques || "<p>Esta orden no tiene posiciones con ponchado nuevo.</p>"}
+  <div class="pie">Usar el archivo fuente adjunto para el ponchado. Respetar medida y colores indicados; cualquier duda, consultar con Seguimiento antes de ponchar.</div>
+  </body></html>`;
+}
+// Motivos de atraso (reprogramación de fecha compromiso).
+const MOTIVOS_ATRASO = [
+  "Saturación de producción", "Falta de ponchado", "Prenda o material no llegó (proveedor)",
+  "Retrabajo / problema de calidad", "Cambio solicitado por el cliente", "Falla de máquina",
+  "Falta de personal", "Otro",
+];
 // Capacidad de impresión guardada en el mismo doc de config (impLv / impSab).
 function capImpDe(cap) { return { lv: cap && cap.impLv, sab: cap && cap.impSab }; }
 // Cola comprometida = piezas de las órdenes en NUEVA o EN BORDADO ya liberadas a producción,
@@ -1415,6 +1502,8 @@ function Lista({ ordenes, usuario, rol, search, setSearch, campo, setCampo, filt
                     <div style={{display:"inline-block",fontSize:10,fontWeight:800,color:C.accent,background:C.accentGlow,border:"1px solid "+C.accent+"55",borderRadius:5,padding:"1px 7px",marginTop:3}}>⏳ Por liberar a producción</div>
                   )}
                   <div style={{fontSize:11,color:C.muted}}>Cot: {o.noCotizacion||"—"} · {fmtDate(o.fecha)}</div>
+                  {(() => { const pe = ponchadoEstado(o); if (!pe.pendiente || ["entregada","cancelada"].includes(o.etapa)) return null;
+                    return <div style={{display:"inline-block",fontSize:10,fontWeight:800,color:"#f5a623",background:"#f5a62322",border:"1px solid #f5a62366",borderRadius:5,padding:"1px 7px",marginTop:3,marginLeft:4}}>🪡 Ponchado {pe.solicitado ? "solicitado" : "por pedir"}</div>; })()}
                   {o.creadoPorNombre && <div style={{fontSize:10,color:C.accent,marginTop:2}}>👤 {o.creadoPorNombre}</div>}
                   {o.bordador && <div style={{fontSize:10,color:"#4caf7d",marginTop:1}}>✂️ {o.bordador}</div>}
                 </div>
@@ -1668,6 +1757,7 @@ function DropdownBordador({ value, opciones, onSelect, onAgregar, disabled, pued
 
 function Detalle({ orden, usuario, rol, puedeEditar, puedeEditarSeguimiento, onSave, onBack, onDelete, onDuplicar, bordadores = [], onAgregarBordador, catalogoLogos = [], usuariosRoles = {}, onGenerarEnvio, onLiberar, semaforo, semaforoImp, ordenes = [] }) {
   const [pdfHtml, setPdfHtml] = useState(null);
+  const [ponchHtml, setPonchHtml] = useState(null);
   const [form, setForm] = useState(() => {
   const o = JSON.parse(JSON.stringify(orden));
   // Ensure every prenda has a complete tallas object
@@ -1684,6 +1774,29 @@ function Detalle({ orden, usuario, rol, puedeEditar, puedeEditarSeguimiento, onS
   return o;
 });
   const [tab, setTab] = useState("info");
+  const [subiendoPonch, setSubiendoPonch] = useState("");   // posición cuyo archivo de ponchado se está subiendo
+  const setPonchDet = (key, campo, val) => setForm(p => {
+    const prev = p.ponchado || {}; const det = { ...(prev.det || {}) };
+    det[key] = { ...(det[key] || {}), [campo]: val };
+    return { ...p, ponchado: { ...prev, det } };
+  });
+  const subirArchivoPonchado = async (key, file) => {
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) { alert("El archivo pesa más de 25 MB. Compártelo más ligero (PDF, AI, SVG o PNG)."); return; }
+    setSubiendoPonch(key);
+    try {
+      const limpio = file.name.replace(/[^\w.\-]+/g, "_").slice(-80);
+      const path = "ponchado/" + String(form.id) + "/" + key + "_" + Date.now() + "_" + limpio;
+      const r = sRef(storage, path);
+      await uploadBytes(r, file, { contentType: file.type || "application/octet-stream" });
+      const url = await getDownloadURL(r);
+      setPonchDet(key, "archivo", { nombre: file.name, url, path, tipo: file.type || "", tam: file.size,
+        subidoPor: usuario?.email || "", subidoPorNombre: usuario?.displayName || usuario?.email || "Usuario", fecha: new Date().toISOString() });
+    } catch (e) {
+      alert("No se pudo subir el archivo: " + ((e && (e.code || e.message)) || e) + "\n\nSi el error menciona \"storage\" o \"unauthorized\", falta activar Firebase Storage o sus reglas.");
+    }
+    setSubiendoPonch("");
+  };
   const [logoFoco, setLogoFoco] = useState(null);
   const [historialOrden, setHistorialOrden] = useState([]);
 useEffect(() => {
@@ -1902,6 +2015,11 @@ if (id === "entregada" && form.etapa === "bordado") {
       if (!window.confirm(`¿Estás seguro de reactivar la orden #${form.numero} que está Cancelada?`)) return;
     }
 
+    // Ponchado nuevo pendiente: avisar antes de pasar a bordado.
+    if (id === "bordado") {
+      const pe = ponchadoEstado(form);
+      if (pe.pendiente && !window.confirm("🪡 Esta orden requiere PONCHADO NUEVO (" + pe.nuevos.map(p => p.label).join(", ") + ") y todavía no está marcado como recibido.\n\n¿Mover a En bordado de todos modos?")) return;
+    }
     // Gate de liberación (ISO): no se puede liberar sin el checklist completo.
     if (id === "liberado") {
       const L = form.liberacion || {};
@@ -1971,6 +2089,26 @@ const validarYGuardar = async (cb) => {
         return;
       }
     }
+    // Ponchado: ventas debe indicar, en cada posición de bordado, si requiere ponchado nuevo.
+    if (puedeEditar && form.etapa === "nueva") {
+      const pe = ponchadoEstado(form);
+      if (pe.aplica && !pe.completo) {
+        alert("Indica si se requiere PONCHADO NUEVO en: " + pe.faltan.map(p => p.label).join(", ") + ".\n\nEstá en la pestaña Información, sección \"Ponchado\". Así Seguimiento lo pide a tiempo y no hasta la hora de bordar.");
+        return;
+      }
+      const fd = ponchadoFaltantesDetalle(form);
+      if (fd.length) {
+        alert("Para el PONCHADO NUEVO completa:\n• " + fd.join("\n• ") + "\n\nSube el archivo del diseño e indica medida y colores (pestaña Información, sección \"Ponchado\").");
+        return;
+      }
+    }
+    // Fecha reprogramada por atraso: el motivo es obligatorio (lo recibe el vendedor).
+    if (form.fechaReprogramada && form.fechaReprogramada !== ((orden && orden.fechaReprogramada) || "")) {
+      if (!form.motivoAtraso || (form.motivoAtraso === "Otro" && !String(form.detalleAtraso || "").trim())) {
+        alert("Indica el MOTIVO del atraso para la nueva fecha (pestaña Seguimiento)." + (form.motivoAtraso === "Otro" ? "\n\nSi eliges \"Otro\", describe el motivo." : ""));
+        return;
+      }
+    }
     // Aviso (no bloqueante) si la revisión del pedido (ISO) está incompleta.
     if (puedeEditar) {
       const R = form.revisionPedido || {};
@@ -2004,6 +2142,7 @@ const validarYGuardar = async (cb) => {
   return (
     <>
     {pdfHtml && <PdfModal html={pdfHtml} onClose={() => setPdfHtml(null)}/>}
+    {ponchHtml && <PdfModal html={ponchHtml} onClose={() => setPonchHtml(null)} titulo="Guía de ponchado" archivo={"Ponchado_orden_" + (form.numero || "") + ".html"}/>}
 {solicitarFirmaModal && (
   <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"#0008",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center"}}>
     <div style={{background:C.card,borderRadius:12,padding:32,maxWidth:400,width:"90%",border:"1px solid "+C.border}}>
@@ -2085,7 +2224,7 @@ await setDoc(doc(db, "solicitudesFirma", token), {
         ) : (
           <div style={{background:C.accentGlow,border:"1px solid "+C.accent,borderRadius:8,padding:"10px 14px",marginBottom:16,fontSize:13,color:C.accent,display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
             <span>⏳ <b>Pendiente de liberar</b> — Seguimiento NO ve esta orden todavía. Cuando esté completa y autorizada por el cliente, márcala lista.</span>
-            <Btn onClick={async () => { if (fechaMuyPronto && !window.confirm("⚠️ Esta orden promete entrega el " + fmtFechaReq() + ", ANTES de lo que el taller puede hoy (semáforo de " + procLbl + " en " + diasEntregaTaller + " días hábiles; mínimo " + fmtFechaMin + ").\n\nAl liberarla entra a producción con esa fecha. ¿Liberar de todos modos?")) return; const f = { ...form, liberada:true, fechaLiberada: new Date().toISOString(), historial:[...(form.historial||[]),{etapa:form.etapa,fecha:new Date().toISOString(),nota:"Liberada para producción"}] }; setForm(f); await onSave(f); if (onLiberar) await onLiberar(f); }} size="sm">✅ Marcar lista para trabajar</Btn>
+            <Btn onClick={async () => { { const pe = ponchadoEstado(form); if (pe.aplica && !pe.completo) { alert("Antes de liberar indica si se requiere PONCHADO NUEVO en: " + pe.faltan.map(p => p.label).join(", ") + ".\n\nEstá en la pestaña Información, sección \"Ponchado\"."); setTab("info"); return; } const fd = ponchadoFaltantesDetalle(form); if (fd.length) { alert("Antes de liberar completa el PONCHADO NUEVO:\n• " + fd.join("\n• ") + "\n\n(pestaña Información, sección \"Ponchado\")."); setTab("info"); return; } } if (fechaMuyPronto && !window.confirm("⚠️ Esta orden promete entrega el " + fmtFechaReq() + ", ANTES de lo que el taller puede hoy (semáforo de " + procLbl + " en " + diasEntregaTaller + " días hábiles; mínimo " + fmtFechaMin + ").\n\nAl liberarla entra a producción con esa fecha. ¿Liberar de todos modos?")) return; const f = { ...form, liberada:true, fechaLiberada: new Date().toISOString(), historial:[...(form.historial||[]),{etapa:form.etapa,fecha:new Date().toISOString(),nota:"Liberada para producción"}] }; setForm(f); await onSave(f); if (onLiberar) await onLiberar(f); }} size="sm">✅ Marcar lista para trabajar</Btn>
           </div>
         )
       )}
@@ -2175,6 +2314,91 @@ await setDoc(doc(db, "solicitudesFirma", token), {
                 {R.revisadoPor
                   ? <div style={{marginTop:9, fontSize:12.5, color:C.success, fontWeight:700}}>✓ Revisó {R.revisadoPorNombre || R.revisadoPor} · {R.fechaRev ? new Date(R.fechaRev).toLocaleString("es-MX") : ""}</div>
                   : <div style={{marginTop:9, fontSize:11.5, color:"#e0a53a"}}>Pendiente: marca las tres casillas para dejar registrada la revisión.</div>}
+              </div>
+            );
+          })()}
+
+          {/* ── Ponchado (lo indica ventas) ── */}
+          {(() => {
+            const pe = ponchadoEstado(form);
+            const P = form.ponchado || {};
+            const setPos = (k, v) => setForm(p => {
+              const prev = p.ponchado || {};
+              const pos = { ...(prev.pos || {}), [k]: v };
+              const det = { ...(prev.det || {}) };
+              if (v === "nuevo" && !det[k]) { const pv = (p.posiciones || {})[k] || {}; det[k] = { medida: pv.medida || "", colores: pv.colores || "", notas: "" }; }
+              const n = { ...prev, pos, det, respondidoPor: usuario?.email || "", respondidoPorNombre: usuario?.displayName || usuario?.email || "Usuario", fechaResp: new Date().toISOString() };
+              return { ...p, ponchado: n };
+            });
+            const borde = !pe.aplica ? C.border : !pe.completo ? "#e0a53a" : pe.requiere ? "#f5a623" : C.success;
+            const opt = (k, v, label, col) => {
+              const sel = (P.pos || {})[k] === v;
+              return (
+                <button key={v} disabled={!puedeEditar} onClick={() => setPos(k, v)}
+                  style={{border:"1px solid "+(sel?col:C.border), background: sel?col+"22":"transparent", color: sel?col:C.muted, borderRadius:8, padding:"7px 12px", fontSize:12.5, fontWeight:800, cursor: puedeEditar?"pointer":"default", fontFamily:"inherit"}}>
+                  {sel ? "● " : "○ "}{label}
+                </button>
+              );
+            };
+            return (
+              <div style={{gridColumn:"1/-1", background:C.card, border:"1px solid "+borde, borderRadius:12, padding:"14px 16px"}}>
+                <div style={{fontSize:13, fontWeight:800, color:C.text, marginBottom:4}}>🪡 Ponchado {pe.aplica && <span style={{color:"#e5484d"}}>*</span>}</div>
+                {!pe.aplica ? (
+                  <div style={{fontSize:12, color:C.muted}}>Esta orden no tiene posiciones de bordado con logo (o aún no se captura la técnica en Posiciones). No aplica.</div>
+                ) : (
+                  <>
+                    <div style={{fontSize:11.5, color:C.muted, marginBottom:10}}>Para cada logo de bordado, indica si el diseño necesita ponchado nuevo o ya existe. Seguimiento lo ve en cuanto liberas la orden.</div>
+                    {pe.pb.map(p => {
+                      const v = (form.posiciones || {})[p.key] || {};
+                      return (
+                        <div key={p.key} style={{display:"flex", alignItems:"center", gap:10, flexWrap:"wrap", padding:"8px 0", borderTop:"1px solid "+C.border}}>
+                          {v.logoImg && <img src={v.logoImg} alt="" style={{width:34, height:34, objectFit:"contain", background:"#fff", borderRadius:6}}/>}
+                          <div style={{flex:"1 1 140px", fontSize:13, color:C.text, fontWeight:700}}>{p.label}{v.logotipos ? <span style={{fontWeight:500, color:C.muted}}> · {v.logotipos}</span> : null}</div>
+                          {opt(p.key, "nuevo", "Ponchado nuevo", "#f5a623")}
+                          {opt(p.key, "existe", "Ya existe", "#4caf7d")}
+                          {(P.pos || {})[p.key] === "nuevo" && (() => {
+                            const d = (P.det || {})[p.key] || {};
+                            const a = d.archivo;
+                            const inp = { boxSizing:"border-box", border:"1px solid "+C.border, borderRadius:8, background:C.surface, color:C.text, padding:"9px 11px", fontSize:13, fontFamily:"inherit", opacity: puedeEditar?1:0.7 };
+                            const falta = (x) => !String(x || "").trim();
+                            return (
+                              <div style={{flexBasis:"100%", background:"#f5a62310", border:"1px dashed #f5a62388", borderRadius:10, padding:"10px 12px", display:"flex", flexDirection:"column", gap:8}}>
+                                <div style={{display:"flex", alignItems:"center", gap:10, flexWrap:"wrap"}}>
+                                  <label style={{border:"1px solid "+(a ? C.success : "#e5484d"), color: a ? C.success : "#e5484d", borderRadius:8, padding:"8px 12px", fontSize:12.5, fontWeight:800, cursor: puedeEditar && !subiendoPonch ? "pointer" : "default"}}>
+                                    {subiendoPonch === p.key ? "Subiendo…" : a ? "↻ Cambiar archivo" : "📎 Subir archivo para ponchar *"}
+                                    <input type="file" disabled={!puedeEditar || !!subiendoPonch} style={{display:"none"}}
+                                      accept=".ai,.pdf,.eps,.svg,.cdr,.dst,.emb,.png,.jpg,.jpeg,.webp,image/*,application/pdf"
+                                      onChange={e => { const f = e.target.files && e.target.files[0]; e.target.value = ""; subirArchivoPonchado(p.key, f); }}/>
+                                  </label>
+                                  {a && <a href={a.url} target="_blank" rel="noreferrer" style={{fontSize:12.5, color:C.accent, wordBreak:"break-all"}}>{a.nombre}</a>}
+                                  {a && <span style={{fontSize:11, color:C.muted}}>{a.subidoPorNombre} · {new Date(a.fecha).toLocaleString("es-MX")}</span>}
+                                </div>
+                                <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
+                                  <input value={d.medida || ""} disabled={!puedeEditar} onChange={e => setPonchDet(p.key, "medida", e.target.value.slice(0, 60))} placeholder="Medida * (ej. 9 × 6 cm)" style={{...inp, flex:"1 1 150px", borderColor: falta(d.medida) ? "#e5484d" : C.border}}/>
+                                  <input value={d.colores || ""} disabled={!puedeEditar} onChange={e => setPonchDet(p.key, "colores", e.target.value.slice(0, 200))} placeholder="Colores / hilos * (ej. azul marino, blanco)" style={{...inp, flex:"2 1 220px", borderColor: falta(d.colores) ? "#e5484d" : C.border}}/>
+                                </div>
+                                <input value={d.notas || ""} disabled={!puedeEditar} onChange={e => setPonchDet(p.key, "notas", e.target.value.slice(0, 300))} placeholder="Indicaciones para el ponchador (opcional)" style={inp}/>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      );
+                    })}
+                    {pe.requiere && <div style={{marginTop:10}}><Btn size="sm" variant="ghost" onClick={() => setPonchHtml(buildPonchadoHtml(form))}>📄 PDF guía de ponchado</Btn></div>}
+                    {!pe.completo
+                      ? <div style={{marginTop:9, fontSize:11.5, color:"#e0a53a"}}>Pendiente: falta indicar {pe.faltan.map(p => p.label).join(", ")}. Es obligatorio para guardar y liberar la orden.</div>
+                      : <div style={{marginTop:9, fontSize:12.5, color: pe.requiere ? "#f5a623" : C.success, fontWeight:700}}>
+                          {pe.requiere ? "🪡 Requiere ponchado nuevo: " + pe.nuevos.map(p => p.label).join(", ") : "✓ Todos los logos ya están ponchados"}
+                          <span style={{fontWeight:500, color:C.muted}}> · Indicó {P.respondidoPorNombre || P.respondidoPor} · {P.fechaResp ? new Date(P.fechaResp).toLocaleString("es-MX") : ""}</span>
+                        </div>}
+                    {pe.requiere && (P.solicitado || P.recibido) && (
+                      <div style={{marginTop:6, fontSize:12, color:C.muted}}>
+                        {P.solicitado && <>Solicitado por {P.solicitado.porNombre} · {new Date(P.solicitado.fecha).toLocaleString("es-MX")}. </>}
+                        {P.recibido && <span style={{color:C.success, fontWeight:700}}>Recibido · {new Date(P.recibido.fecha).toLocaleString("es-MX")}</span>}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             );
           })()}
@@ -2388,6 +2612,56 @@ await setDoc(doc(db, "solicitudesFirma", token), {
       {/* ── SEGUIMIENTO ── */}
       {tab === "seg" && (
         <div>
+          {(() => {
+            const pe = ponchadoEstado(form);
+            if (!pe.aplica) return null;
+            const P = form.ponchado || {};
+            const sello = () => ({ por: usuario?.email || "", porNombre: usuario?.displayName || usuario?.email || "Usuario", fecha: new Date().toISOString() });
+            const marcar = (k) => setForm(p => ({ ...p, ponchado: { ...(p.ponchado || {}), [k]: sello() },
+              historial: [...(p.historial || []), { etapa: p.etapa, fecha: new Date().toISOString(), nota: k === "solicitado" ? "Ponchado nuevo solicitado" : "Ponchado nuevo recibido", por: usuario?.email || "" }] }));
+            const col = !pe.completo ? "#e0a53a" : !pe.requiere ? C.success : pe.recibido ? C.success : "#f5a623";
+            const btn = (label, onClick, bg) => (
+              <button onClick={onClick} disabled={!puedeEditarSeguimiento}
+                style={{border:"none", borderRadius:9, background:bg, color:"#fff", padding:"10px 16px", fontSize:13, fontWeight:800, cursor: puedeEditarSeguimiento?"pointer":"default", fontFamily:"inherit", opacity: puedeEditarSeguimiento?1:0.5}}>{label}</button>
+            );
+            return (
+              <div style={{background:col+"14", border:"1px solid "+col, borderRadius:12, padding:"14px 16px", marginBottom:20}}>
+                <div style={{fontSize:13, fontWeight:800, color:C.text, marginBottom:6}}>🪡 Ponchado</div>
+                {!pe.completo && <div style={{fontSize:12.5, color:"#e0a53a", fontWeight:700}}>⚠️ Ventas no ha indicado si requiere ponchado nuevo en: {pe.faltan.map(p => p.label).join(", ")}.</div>}
+                {pe.completo && !pe.requiere && <div style={{fontSize:12.5, color:C.success, fontWeight:700}}>✓ No requiere ponchado nuevo (todos los logos ya existen).</div>}
+                {pe.requiere && (
+                  <>
+                    <div style={{fontSize:13, color:"#f5a623", fontWeight:800, marginBottom:8}}>Requiere ponchado nuevo: {pe.nuevos.map(p => p.label + (((form.posiciones||{})[p.key]||{}).logotipos ? " (" + form.posiciones[p.key].logotipos + ")" : "")).join(", ")}</div>
+                    <div style={{display:"flex", flexDirection:"column", gap:6, marginBottom:10}}>
+                      {pe.nuevos.map(p => {
+                        const d = (P.det || {})[p.key] || {};
+                        const a = d.archivo;
+                        return (
+                          <div key={p.key} style={{fontSize:12.5, color:C.text, display:"flex", gap:8, flexWrap:"wrap", alignItems:"center"}}>
+                            <b>{p.label}:</b>
+                            {a ? <a href={a.url} target="_blank" rel="noreferrer" style={{color:C.accent, wordBreak:"break-all"}}>📎 {a.nombre}</a> : <span style={{color:"#e5484d"}}>sin archivo</span>}
+                            {a && <button onClick={async () => { try { await navigator.clipboard.writeText(a.url); alert("Enlace copiado. Pégalo en el WhatsApp del bordador."); } catch (e) { window.prompt("Copia el enlace:", a.url); } }}
+                              style={{border:"1px solid "+C.border, background:"transparent", color:C.muted, borderRadius:6, padding:"3px 9px", fontSize:11, cursor:"pointer", fontFamily:"inherit"}}>Copiar enlace</button>}
+                            <span style={{color:C.muted}}>· {d.medida || "sin medida"} · {d.colores || "sin colores"}</span>
+                          </div>
+                        );
+                      })}
+                      <div><Btn size="sm" variant="ghost" onClick={() => setPonchHtml(buildPonchadoHtml(form))}>📄 PDF guía de ponchado (para el bordador)</Btn></div>
+                    </div>
+                    <div style={{display:"flex", flexDirection:"column", gap:6, fontSize:12.5}}>
+                      {P.solicitado
+                        ? <div style={{color:C.text}}>✓ Solicitado por <b>{P.solicitado.porNombre}</b> · {new Date(P.solicitado.fecha).toLocaleString("es-MX")}</div>
+                        : <div>{btn("Marcar ponchado SOLICITADO", () => marcar("solicitado"), "#f5a623")}</div>}
+                      {P.recibido
+                        ? <div style={{color:C.success, fontWeight:700}}>✓ Recibido por {P.recibido.porNombre} · {new Date(P.recibido.fecha).toLocaleString("es-MX")}</div>
+                        : P.solicitado ? <div>{btn("Marcar ponchado RECIBIDO", () => marcar("recibido"), "#4caf7d")}</div> : null}
+                    </div>
+                    {!P.recibido && <div style={{fontSize:11.5, color:C.muted, marginTop:8}}>Recuerda Guardar después de marcar. No se puede pasar a bordar sin confirmación mientras no esté recibido.</div>}
+                  </>
+                )}
+              </div>
+            );
+          })()}
           <div style={{marginBottom:20}}>
             <div style={{fontSize:12,color:C.muted,marginBottom:10,textTransform:"uppercase",letterSpacing:1}}>Bordador asignado</div>
             <DropdownBordador
@@ -2553,13 +2827,36 @@ await setDoc(doc(db, "solicitudesFirma", token), {
             <input
               type="date"
               value={form.fechaReprogramada||""}
-              onChange={e => setForm(p => ({...p, fechaReprogramada: e.target.value}))}
+              onChange={e => setForm(p => ({...p, fechaReprogramada: e.target.value, motivoAtraso: "", detalleAtraso: ""}))}
               disabled={!puedeEditarSeguimiento}
               style={{width:"100%",background:C.surface,border:"1px solid "+C.border,borderRadius:8,color:C.text,padding:"10px 14px",fontSize:13,outline:"none",boxSizing:"border-box",opacity:puedeEditarSeguimiento?1:0.5}}
             />
-            <div style={{fontSize:11,color:C.muted,marginTop:6}}>Vacía: el cliente ve la fecha prometida original. Con fecha: el cliente ve esta nueva fecha por atraso.</div>
+            <div style={{fontSize:11,color:C.muted,marginTop:6}}>Vacía: el cliente ve la fecha prometida original. Con fecha: el cliente ve esta nueva fecha por atraso y el vendedor recibe aviso con el motivo.</div>
+            {form.fechaReprogramada && (
+              <div style={{marginTop:10, display:"flex", flexDirection:"column", gap:8}}>
+                <select value={form.motivoAtraso || ""} disabled={!puedeEditarSeguimiento} onChange={e => setForm(p => ({...p, motivoAtraso: e.target.value}))}
+                  style={{width:"100%", background:C.surface, border:"1px solid "+(form.motivoAtraso ? C.border : "#e5484d"), borderRadius:8, color:C.text, padding:"10px 14px", fontSize:13, fontFamily:"inherit", boxSizing:"border-box", opacity:puedeEditarSeguimiento?1:0.6}}>
+                  <option value="">— Motivo del atraso * —</option>
+                  {MOTIVOS_ATRASO.map(m => <option key={m} value={m}>{m}</option>)}
+                </select>
+                <input value={form.detalleAtraso || ""} disabled={!puedeEditarSeguimiento} onChange={e => setForm(p => ({...p, detalleAtraso: e.target.value.slice(0, 300)}))}
+                  placeholder={form.motivoAtraso === "Otro" ? "Describe el motivo *" : "Detalle (opcional): qué pasó"}
+                  style={{width:"100%", background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, padding:"10px 14px", fontSize:13, fontFamily:"inherit", boxSizing:"border-box", opacity:puedeEditarSeguimiento?1:0.6}}/>
+              </div>
+            )}
+            {(form.reprogramaciones || []).length > 0 && (
+              <div style={{marginTop:10, fontSize:12, color:C.muted}}>
+                <div style={{fontWeight:800, marginBottom:4}}>Reprogramaciones registradas</div>
+                {[...form.reprogramaciones].reverse().map((r, i) => (
+                  <div key={i} style={{borderTop:"1px solid "+C.border, padding:"6px 0"}}>
+                    <span style={{color:C.text, fontWeight:700}}>{r.nueva ? r.nueva.split("-").reverse().join("/") : "Sin fecha"}</span> · {r.motivo}{r.detalle ? " — " + r.detalle : ""}
+                    <div style={{fontSize:11}}>{r.porNombre || r.por} · {r.fecha ? new Date(r.fecha).toLocaleString("es-MX") : ""}{r.anterior ? " · antes: " + r.anterior.split("-").reverse().join("/") : ""}</div>
+                  </div>
+                ))}
+              </div>
+            )}
             {form.fechaReprogramada && puedeEditarSeguimiento && (
-              <button onClick={() => setForm(p => ({...p, fechaReprogramada: ""}))}
+              <button onClick={() => setForm(p => ({...p, fechaReprogramada: "", motivoAtraso: "", detalleAtraso: ""}))}
                 style={{marginTop:8,background:"transparent",border:"1px solid "+C.border,borderRadius:6,color:C.muted,padding:"4px 10px",fontSize:11,cursor:"pointer"}}>
                 Quitar fecha reprogramada
               </button>
@@ -3562,6 +3859,7 @@ function Kanban({ ordenes, onBack, onSelectOrden, onMover, puedeMover }) {
       </div>
       <div style={{color:C.text,fontSize:13,marginTop:3}}>{o.cliente||"Sin cliente"}</div>
       <div style={{color:C.muted,fontSize:11,marginTop:3}}>Entrega: {fmtF(o.fechaRequerida)}{o.bordador?" · "+o.bordador:""}</div>
+      {ponchadoEstado(o).pendiente && <div style={{display:"inline-block",fontSize:10,fontWeight:800,color:"#f5a623",background:"#f5a62322",border:"1px solid #f5a62366",borderRadius:5,padding:"1px 7px",marginTop:4}}>🪡 Ponchado {(o.ponchado||{}).solicitado ? "solicitado" : "por pedir"}</div>}
     </div>
   );
   const Columna = ({col}) => {
@@ -10582,6 +10880,10 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     const permitidas = KANBAN_TRANS[orden.etapa] || [];
     if (nuevaEtapa === "liberado") { alert("La liberación se hace DESDE la orden, con su checklist de calidad (conteo, tallas y bordado contra el PDF). Abre la orden y libérala en la pestaña de Seguimiento."); return; }
     if (!permitidas.includes(nuevaEtapa)) { alert("Movimiento no permitido."); return; }
+    if (nuevaEtapa === "bordado") {
+      const pe = ponchadoEstado(orden);
+      if (pe.pendiente && !window.confirm("🪡 La orden #" + orden.numero + " requiere PONCHADO NUEVO (" + pe.nuevos.map(p => p.label).join(", ") + ") y todavía no está marcado como recibido.\n\n¿Moverla a En bordado de todos modos?")) return;
+    }
     if (nuevaEtapa === "entregada" && orden.etapa === "bordado") {
       if (!window.confirm(`⚠️ ATENCIÓN: Estás entregando la orden #${orden.numero} sin pasar por Control Calidad.\n\n¿Estás seguro?`)) return;
     } else if (nuevaEtapa === "retrabajo") {
@@ -10764,32 +11066,56 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     }
   };
 
+  // Aviso a un usuario: campanita en la app + notificación push al celular (si tiene token).
+  const avisarUsuario = async (email, titulo, cuerpo, ordenId) => {
+    if (!email) return;
+    try {
+      await addDoc(collection(db, "notificaciones"), { para: email, titulo, cuerpo, ordenId: ordenId != null ? String(ordenId) : "", leida: false, fecha: serverTimestamp() });
+    } catch (e) {}
+    try {
+      const snap = await getDocs(query(collection(db, "fcmTokens"), where("email", "==", email)));
+      snap.forEach(d => { const t = d.data().token; if (t) fetch("/api/notify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: t, titulo, cuerpo }) }).catch(() => {}); });
+    } catch (e) {}
+  };
   const guardar = async (form) => {
     const anterior = ordenes.find(o => o.id == form.id);
-    // Registrar reprogramación por atraso en el historial de la orden
+    // Registrar reprogramación por atraso en el historial de la orden (con motivo) y avisar al vendedor.
     if (anterior && (anterior.fechaReprogramada||"") !== (form.fechaReprogramada||"")) {
       let nota;
       if (form.fechaReprogramada) {
         const [y,m,d] = form.fechaReprogramada.split("-");
-        nota = `Reprogramada por atraso a ${d}/${m}/${y}`;
-        // Avisar al vendedor (creador de la orden) por la campanita, con la instrucción de avisar al cliente.
+        const motivoTxt = (form.motivoAtraso || "Sin motivo") + (form.detalleAtraso ? " — " + form.detalleAtraso : "");
+        nota = `Reprogramada por atraso a ${d}/${m}/${y} · Motivo: ${motivoTxt}`;
+        form = { ...form, reprogramaciones: [...(form.reprogramaciones || []), {
+          nueva: form.fechaReprogramada, anterior: anterior.fechaReprogramada || form.fechaRequerida || "",
+          motivo: form.motivoAtraso || "", detalle: form.detalleAtraso || "",
+          por: usuario.email, porNombre: usuario.displayName || usuario.email, fecha: new Date().toISOString(),
+        }] };
+        // Aviso al vendedor (creador de la orden): campanita + notificación al celular.
         // No se auto-avisa si el propio vendedor fue quien hizo el cambio.
         if (form.creadoPor && form.creadoPor !== usuario.email) {
-          try {
-            await addDoc(collection(db, "notificaciones"), {
-              para: form.creadoPor,
-              titulo: "⚠️ Fecha reprogramada por atraso",
-              cuerpo: `La orden #${form.numero||"—"}${form.cliente?(" ("+form.cliente+")"):""} se reprogramó al ${d}/${m}/${y} por atraso. Debes avisarle al cliente del nuevo plazo de entrega.`,
-              ordenId: String(form.id),
-              leida: false,
-              fecha: serverTimestamp(),
-            });
-          } catch (e) {}
+          avisarUsuario(form.creadoPor, "⚠️ Nueva fecha de entrega por atraso",
+            `La orden #${form.numero||"—"}${form.cliente?(" ("+form.cliente+")"):""} se reprogramó al ${d}/${m}/${y}. Motivo: ${motivoTxt}. Avisa al cliente del nuevo plazo.`,
+            form.id);
         }
       } else {
         nota = "Se quitó la fecha reprogramada";
       }
-      form = { ...form, historial: [...(form.historial||[]), { etapa: form.etapa, fecha: new Date().toISOString(), nota }] };
+      form = { ...form, historial: [...(form.historial||[]), { etapa: form.etapa, fecha: new Date().toISOString(), nota, por: usuario.email }] };
+    }
+    // Ponchado nuevo: avisar a Seguimiento en cuanto la orden queda liberada a producción
+    // (o si ya estaba liberada y ventas cambia la respuesta a "nuevo").
+    {
+      const peN = ponchadoEstado(form);
+      const peA = anterior ? ponchadoEstado(anterior) : { requiere: false };
+      const ahoraVisible = form.liberada === true && peN.requiere && !peN.recibido;
+      const antesVisible = !!(anterior && anterior.liberada === true && peA.requiere);
+      if (ahoraVisible && !antesVisible) {
+        const segs = Object.keys(rolesActivos || {}).filter(em => rolesActivos[em] === "seguimiento" && em !== usuario.email);
+        segs.forEach(em => avisarUsuario(em, "🪡 Requiere ponchado nuevo",
+          `La orden #${form.numero||"—"}${form.cliente?(" ("+form.cliente+")"):""} necesita ponchado nuevo: ${peN.nuevos.map(p => p.label).join(", ")}. Solicítalo ya.`,
+          form.id));
+      }
     }
     // Correo "Pedido recibido": la orden se crea vacía al tocar "+ Nueva orden", así que el aviso
     // sale la PRIMERA vez que se guarda en etapa Nueva con correo del cliente. Se marca en la orden
@@ -10805,13 +11131,13 @@ if (anterior) {
   // Se ignoran los campos que llevan su PROPIA bitácara sellada (liberación, retrabajos,
   // revisión, cambios del cliente, recepción, avisos) para no duplicar ni ensuciar el log.
   const camposIgnorar = ['historial', 'posiciones', 'id', 'creadoPor', 'creadoPorNombre', 'prendas', 'seguimientoToken',
-    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'recepcionesMaquila', 'avisosEnviados', 'avisoRecibido'];
+    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'recepcionesMaquila', 'avisosEnviados', 'avisoRecibido', 'ponchado', 'reprogramaciones'];
   const cambios = [];
   const camposLegibles = {
     cliente: 'Cliente', etapa: 'Etapa', bordador: 'Bordador',
     fechaRequerida: 'Fecha Requerida', fecha: 'Fecha', noCotizacion: 'No. Cotización / Pedido Odoo',
     totalPedido: 'Total piezas del pedido', correoCliente: 'Correo del cliente', comentariosLogo: 'Comentarios logo',
-    comentarios: 'Comentarios', vendedor: 'Vendedor', fechaReprogramada: 'Fecha Reprogramada'
+    comentarios: 'Comentarios', vendedor: 'Vendedor', fechaReprogramada: 'Fecha Reprogramada', motivoAtraso: 'Motivo del atraso', detalleAtraso: 'Detalle del atraso'
   };
 const normalizarPrendas = (prendas) => (prendas||[]).map(p => ({
   descripcion: p.descripcion||"",
@@ -10922,6 +11248,9 @@ Object.keys(form).forEach(campo => {
     copia.mermas = [];
     delete copia.avisosEnviados;
     delete copia.avisoRecibido;
+    delete copia.ponchado;            // el vendedor vuelve a indicar si requiere ponchado nuevo
+    delete copia.reprogramaciones;
+    copia.motivoAtraso = ""; copia.detalleAtraso = "";
     copia.creadoPor = usuario.email;
     copia.creadoPorNombre = usuario.displayName || usuario.email;
     copia.historial = [{ etapa:"nueva", fecha: new Date().toISOString(), nota: "Duplicada de orden #"+(orig.numero||"")+" por "+(usuario.displayName||usuario.email) }];

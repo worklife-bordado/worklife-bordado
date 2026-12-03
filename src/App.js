@@ -7328,7 +7328,11 @@ function bonoPesosEfectivos(def, capturas){
   }
   return { pesos, esNA };
 }
-function calcColaborador(def, capturas, bonoMax){
+// Penalización por indisciplina sobre el bono TOTAL del mes:
+// 1.ª indisciplina −25 %, 2.ª −25 % más (−50 %), 3.ª o más → sin bono.
+function factorIndisciplina(n){ n = Number(n) || 0; return n <= 0 ? 1 : n === 1 ? 0.75 : n === 2 ? 0.5 : 0; }
+function textoIndisciplina(n){ n = Number(n) || 0; return n <= 0 ? "Sin indisciplinas" : n === 1 ? "1 indisciplina: −25 % del bono" : n === 2 ? "2 indisciplinas: −50 % del bono" : n + " indisciplinas: pierde el bono del mes"; }
+function calcColaborador(def, capturas, bonoMax, nIndisc){
   capturas = capturas || {};
   const { pesos, esNA } = bonoPesosEfectivos(def, capturas);
   let totalBono = 0;
@@ -7344,7 +7348,9 @@ function calcColaborador(def, capturas, bonoMax){
     else totalBono += 0;
     return { id:k.id, label:k.label, peso:pesos[k.id], cap:k.cap, resultado: vacio?"":raw, pago, nivel, monto, bono, esNAfila: k.na && esNAval(raw) };
   });
-  return { filas, totalBono, esNA };
+  const totalKpi = totalBono;
+  const factor = factorIndisciplina(nIndisc);
+  return { filas, totalBono: totalKpi * factor, totalKpi, factor, nIndisc: Number(nIndisc) || 0, esNA };
 }
 // Aplica al cálculo los valores "sugeridos por sistema" que NO se capturaron a mano,
 // con la misma regla del editor: se usa el auto cuando la captura está vacía y el KPI
@@ -7377,7 +7383,36 @@ const INC_TIPOS = [
   { id:"queja",     label:"Queja de cliente o externo",          para:["chofer"],           kpi:{ chofer:"a5" } },
   { id:"recepcion", label:"Error en recepción o acomodo",        para:["chofer","isidra"],  kpi:{ chofer:"a6", isidra:"i1" } },
   { id:"revision",  label:"Prenda defectuosa no detectada",      para:["chofer","isidra"],  kpi:{ chofer:"a7", isidra:"i2" } },
+  // No va a un KPI: penaliza el bono total del mes (ver factorIndisciplina) y alimenta el criterio B del k5 de Krisia.
+  { id:"indisciplina", label:"Indisciplina / incumplimiento de reglas", para:["chofer","isidra","krisia"], kpi:{ chofer:"PEN", isidra:"PEN", krisia:"PEN" }, indisc:true },
 ];
+// Reglamento inicial (administración lo edita en Incidencias → Reglamento; se guarda en config/reglamento).
+// aplica: "chofer" = solo choferes · "todos" = cualquier colaborador. grave = se sugiere acta administrativa directa.
+const REGLAMENTO_DEF = [
+  { id:"R01", aplica:"chofer", label:"No regresar la unidad a la tienda al cierre, o entregarla a otra persona sin autorización" },
+  { id:"R02", aplica:"chofer", label:"Usar la unidad para fines personales o desviarse de la ruta sin autorización" },
+  { id:"R03", aplica:"chofer", label:"Llevar acompañantes o carga ajena a la empresa en la unidad" },
+  { id:"R04", aplica:"chofer", label:"Manejar usando el celular o sin respetar el reglamento de tránsito (incluye multas)" },
+  { id:"R05", aplica:"chofer", label:"No hacer la revisión de la unidad ni llenar la bitácora de kilometraje" },
+  { id:"R06", aplica:"todos",  label:"No reportar de inmediato un incidente, daño, faltante, multa o accidente" },
+  { id:"R07", aplica:"todos",  label:"Ausentarse del puesto o salir de la tienda sin autorización" },
+  { id:"R08", aplica:"todos",  label:"No registrar entrada/salida en el checador, o registrar por otra persona" },
+  { id:"R09", aplica:"todos",  label:"No portar el uniforme o la identificación de la empresa" },
+  { id:"R10", aplica:"todos",  label:"Uso del celular personal durante la operación sin necesidad del trabajo" },
+  { id:"R11", aplica:"todos",  label:"Desobedecer una instrucción del responsable o negarse a una tarea del puesto" },
+  { id:"R12", aplica:"todos",  label:"Recibir, entregar o sacar mercancía o material sin el documento correspondiente" },
+  { id:"R13", aplica:"todos",  label:"Faltar al respeto a compañeros, clientes o proveedores", grave:true },
+  { id:"R14", aplica:"todos",  label:"Falsear información, firmas, evidencias o conteos", grave:true },
+  { id:"R15", aplica:"todos",  label:"Presentarse con aliento alcohólico o bajo el influjo de alguna sustancia", grave:true },
+];
+const ACCIONES_DISC = [
+  { id:"verbal",  label:"Llamada de atención verbal" },
+  { id:"escrita", label:"Amonestación por escrito" },
+  { id:"acta",    label:"Acta administrativa" },
+  { id:"ninguna", label:"Sin acción por ahora" },
+];
+// Acción sugerida según las indisciplinas de los últimos 12 meses (contando la nueva) y la gravedad.
+function accionSugerida(n12, grave){ return grave || n12 >= 3 ? "acta" : n12 === 2 ? "escrita" : "verbal"; }
 const CHK_ITEMS = [
   { id:"ubicaciones", label:"Ubicaciones correctas" },
   { id:"etiquetado",  label:"Etiquetado" },
@@ -7430,6 +7465,7 @@ function autoRegistrosKpi(periodo, registros, choferes){
     const nRec = inc(cl, "recepcion"), nRev = inc(cl, "revision");
     const almacen = c.length > 0 || nRec > 0 || nRev > 0;
     out[cl] = {
+      _indisc: inc(cl, "indisciplina"),
       a3: 2 - (inc(cl, "vehiculo") > 0 ? 1 : 0) - (inc(cl, "carga") > 0 ? 1 : 0),
       a5: inc(cl, "queja"),
       a6: almacen ? nRec : "NA",
@@ -7437,10 +7473,15 @@ function autoRegistrosKpi(periodo, registros, choferes){
       a8: c.length ? esc(c.filter(r => r.estado === "cumple").length, c.length) : "NA",
     };
   });
-  out.isidra = { i1: inc("isidra", "recepcion"), i2: inc("isidra", "revision"), i3: fijas("isidra") };
+  out.isidra = { _indisc: inc("isidra", "indisciplina"), i1: inc("isidra", "recepcion"), i2: inc("isidra", "revision"), i3: fijas("isidra") };
+  // k5-B (cero indisciplinas del equipo): sale solo de los registros; administración lo aprueba o lo modifica.
+  const equipoIndisc = regs.filter(r => r.clase === "incidencia" && r.tipo === "indisciplina" && r.persona !== "krisia").length;
+  const bAuto = equipoIndisc === 0;
   const ev = regs.filter(r => r.clase === "evaluacion" && r.persona === "krisia" && r.kpi === "k5")
                  .sort((a, b) => String(a.actualizadoEl || a.registradoEl || "").localeCompare(String(b.actualizadoEl || b.registradoEl || ""))).pop();
-  out.krisia = { k4: fijas("krisia"), k5: ev ? ((ev.a ? 1 : 0) + (ev.b ? 1 : 0)) : "" };
+  const bFinal = ev && ev.bModo === "manual" ? !!ev.b : bAuto;
+  out.krisia = { _indisc: inc("krisia", "indisciplina"), _equipoIndisc: equipoIndisc, _k5bAuto: bAuto,
+                 k4: fijas("krisia"), k5: ev ? ((ev.a ? 1 : 0) + (bFinal ? 1 : 0)) : "" };
   return out;
 }
 // Registros que sustentan un KPI de una persona en un mes (para "ver registros" en Bonos).
@@ -7545,7 +7586,7 @@ function autoValoresBonos(periodo, ordenes, rutas, choferes, arreglos, regKpi){
   return out;
 }
 // Recibo imprimible (solo admin)
-function buildReciboBonoHtml(def, capturas, sal, periodo, snap){
+function buildReciboBonoHtml(def, capturas, sal, periodo, snap, nIndisc){
   const bonoMax = (sal && sal.bonoMax) || 0;
   // Período CERRADO con foto congelada: el recibo se arma desde el snapshot y
   // NUNCA se recalcula — cambiar los objetivos después no reescribe recibos
@@ -7557,9 +7598,11 @@ function buildReciboBonoHtml(def, capturas, sal, periodo, snap){
       const monto = bonoMax * f.peso;
       return { ...f, monto, bono: na ? 0 : f.pago * monto };
     });
-    calc = { filas, totalBono: filas.reduce((t, f) => t + f.bono, 0) };
+    const totalKpi = filas.reduce((t, f) => t + f.bono, 0);
+    const n = Number(snap.indisc) || 0;
+    calc = { filas, totalKpi, nIndisc: n, factor: factorIndisciplina(n), totalBono: totalKpi * factorIndisciplina(n) };
   } else {
-    calc = calcColaborador(def, capturas, bonoMax);
+    calc = calcColaborador(def, capturas, bonoMax, nIndisc);
   }
   const rows = calc.filas.map((f,i) => `<tr>
       <td>${i+1}. ${escHtml(f.label)}</td>
@@ -7584,6 +7627,8 @@ function buildReciboBonoHtml(def, capturas, sal, periodo, snap){
       </table>
       <div class="sec">RESUMEN</div>
       <table>
+        ${calc.nIndisc ? `<tr><td>Bono por KPIs</td><td style="text-align:right">$${fmtMoney(calc.totalKpi)}</td></tr>
+        <tr><td>Penalización por indisciplina (${calc.nIndisc} en el mes) — ${escHtml(textoIndisciplina(calc.nIndisc))}</td><td style="text-align:right">−$${fmtMoney(calc.totalKpi - calc.totalBono)}</td></tr>` : ""}
         <tr><th style="text-align:left">BONO DEL MES</th><th style="text-align:right">$${fmtMoney(calc.totalBono)}</th></tr>
       </table>
       ${snap && snap.filas ? '<div class="nota">Resultados congelados al cierre del período. Cambios posteriores a los objetivos de KPIs no modifican este recibo.</div>' : ""}
@@ -8057,13 +8102,14 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
         {ordenados.map(b => {
           let totalNomina = 0;
           if (esAdmin){
+            const autoB = b.estado === "cerrado" ? {} : autoValoresBonos(b.periodo, ordenes, rutas, choferes, arreglos, registrosKpi);
             personasBono(b, choferes, kpiCfg).forEach(per => { const cl = per.cl;
               const bm = bonoMaxDeP(b, cl);
               const snap = (b.calcSnapshot || {})[cl];
               // Período cerrado con foto: el total sale del snapshot, no de recalcular.
               const total = (b.estado === "cerrado" && snap)
-                ? snap.filas.reduce((t, f) => t + ((f.esNAfila && esNAval(f.resultado)) ? 0 : f.pago * bm * f.peso), 0)
-                : calcColaborador(per.def, (b.capturas||{})[cl], bm).totalBono;
+                ? snap.filas.reduce((t, f) => t + ((f.esNAfila && esNAval(f.resultado)) ? 0 : f.pago * bm * f.peso), 0) * factorIndisciplina(snap.indisc)
+                : calcColaborador(per.def, capsConAuto(per.def, (b.capturas||{})[cl] || {}, autoB[cl]), bm, (autoB[cl] || {})._indisc).totalBono;
               totalNomina += baseDe(cl) + total;
             });
           }
@@ -8113,6 +8159,7 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
           personasBono(p, choferes, kpiCfg).forEach(per => { const cl = per.cl; const d = per.def;
             const c = calcColaborador(d, capsConAuto(d, (p.capturas||{})[cl] || {}, auto[cl]), 0);
             payload.calcSnapshot[cl] = {
+              indisc: Number((auto[cl] || {})._indisc) || 0,   // penalización congelada al cierre
               filas: c.filas.map(f => ({ id:f.id, label:f.label, peso:f.peso, resultado:f.resultado, pago:f.pago, nivel:f.nivel, esNAfila:!!f.esNAfila })),
               umbrales: Object.fromEntries(d.kpis.filter(k => k.umbEf).map(k => [k.id, k.umbEf])),
             };
@@ -8162,7 +8209,8 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
         const def = per.def;
         const caps = capsConAuto(def, (p.capturas||{})[cl] || {}, auto[cl]);
         const bonoMax = bonoMaxDe(cl);
-        const calc = esAdmin ? calcColaborador(def, caps, bonoMax) : null;
+        const nIndisc = Number((auto[cl] || {})._indisc) || 0;
+        const calc = esAdmin ? calcColaborador(def, caps, bonoMax, nIndisc) : null;
         return (
           <div key={cl} style={{background:C2.card, border:"1px solid "+C2.border, borderRadius:14, padding:"14px 16px", marginBottom:16}}>
             <div style={{fontSize:16, fontWeight:800, color:C2.text}}>{def.nombre} <span style={{fontSize:12, color:C2.muted, fontWeight:400}}>· {def.puesto}</span></div>
@@ -8223,8 +8271,19 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
                 );
               })}
             </div>
+            {p.periodo >= REG_KPI_DESDE && (() => {
+              const lista = ((registrosKpi && registrosKpi.items) || []).filter(r => r.persona === cl && r.tipo === "indisciplina" && !r.anulada && mesRegistroKpi(r) === p.periodo);
+              return (
+                <div style={{marginTop:10, padding:"9px 12px", borderRadius:9, border:"1px solid "+(nIndisc ? C2.danger : C2.border), background: nIndisc ? C2.danger+"14" : "transparent"}}>
+                  <div style={{fontSize:13, fontWeight:800, color: nIndisc ? C2.danger : C2.success}}>{nIndisc ? "⚠️ " : "✓ "}{textoIndisciplina(nIndisc)}</div>
+                  {lista.map(r => <div key={r.id} style={{fontSize:12, color:C2.text, marginTop:3}}>{String(r.fecha).split("-").reverse().join("/")} · {r.reglaLabel || r.descripcion} <span style={{color:C2.muted}}>· {ACCIONES_DISC.find(a => a.id === r.accion)?.label || ""}</span></div>)}
+                  <div style={{fontSize:11, color:C2.muted, marginTop:3}}>Penalización sobre el bono total: 1.ª −25 %, 2.ª −50 %, 3.ª o más sin bono. Para quitar una, anúlala con motivo en Incidencias de personal.</div>
+                </div>
+              );
+            })()}
             {esAdmin && calc ? (
               <div style={{marginTop:10, paddingTop:10, borderTop:"2px solid "+C2.border, fontSize:13, color:C2.text}}>
+                {calc.nIndisc > 0 && <div style={{fontSize:12, color:C2.muted, marginBottom:3}}>Bono por KPIs ${fmtMoney(calc.totalKpi)} − penalización ${fmtMoney(calc.totalKpi - calc.totalBono)}</div>}
                 Bono del mes: <b style={{color:C2.accent}}>${fmtMoney(calc.totalBono)}</b> <span style={{color:C2.muted}}>de ${fmtMoney(bonoMax)}</span> · Ingreso: <b>${fmtMoney(baseDe(cl) + calc.totalBono)}</b>
               </div>
             ) : null}
@@ -8246,7 +8305,7 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
           return (
             <div key={cl} style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"8px 0", borderTop:"1px solid "+C2.border}}>
               <span style={{fontSize:13, color:C2.text, fontWeight:600}}>{per.nombre}</span>
-              <button disabled={!listo} onClick={()=>onImprimir(buildReciboBonoHtml(per.def, capsConAuto(per.def, (p.capturas||{})[cl]||{}, auto[cl]), {bonoMax:bm}, p.periodo, cerrado ? (p.calcSnapshot||{})[cl] : null), "Recibo bono "+per.nombre)}
+              <button disabled={!listo} onClick={()=>onImprimir(buildReciboBonoHtml(per.def, capsConAuto(per.def, (p.capturas||{})[cl]||{}, auto[cl]), {bonoMax:bm}, p.periodo, cerrado ? (p.calcSnapshot||{})[cl] : null, (auto[cl] || {})._indisc), "Recibo bono "+per.nombre)}
                 style={{border:"none", borderRadius:8, cursor:listo?"pointer":"not-allowed", background:listo?"#5c8fe0":C2.surface, color:listo?"#fff":C2.muted, padding:"8px 16px", fontSize:12, fontWeight:800, fontFamily:"inherit"}}>🖨️ Imprimir</button>
             </div>
           );
@@ -8281,10 +8340,28 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
   const [semana, setSemana] = useState(() => { const l = lunesDe(hoyISO()); const lm = lunesDelMes(hoyISO().slice(0,7)); return lm.includes(l) ? l : (lm[lm.length - 1] || l); });
   const [chkDraft, setChkDraft] = useState({});               // { cl: {items, na, nota, foto} }
   const [evDraft, setEvDraft] = useState(null);
+  // Reglamento (config/reglamento) e historial completo de indisciplinas (para el expediente y la escalada).
+  const [reglamento, setReglamento] = useState(null);
+  const [indiscAll, setIndiscAll] = useState(null);
+  const [regEdit, setRegEdit] = useState(null);
+  useEffect(() => {
+    const u1 = onSnapshot(doc(db, "config", "reglamento"), snap => setReglamento(snap.exists() && Array.isArray(snap.data().reglas) ? snap.data().reglas : REGLAMENTO_DEF), () => setReglamento(REGLAMENTO_DEF));
+    const u2 = onSnapshot(query(collection(db, "registrosKpi"), where("tipo", "==", "indisciplina")), snap => setIndiscAll(snap.docs.map(x => ({ ...x.data(), id: x.id }))), () => setIndiscAll([]));
+    return () => { u1(); u2(); };
+  }, []);
+  const reglas = reglamento || REGLAMENTO_DEF;
 
   const nombreKr = BONOS_DEF.krisia.nombre, nombreIs = BONOS_DEF.isidra.nombre;
-  const personasInc = [...choferes.map(c => ({ cl:c.id, nombre:c.nombre, tipo:"chofer" })), { cl:"isidra", nombre:nombreIs, tipo:"isidra" }];
-  const personasChk = esAdmin ? [...personasInc, { cl:"krisia", nombre:nombreKr, tipo:"krisia" }] : personasInc;
+  const personasBase = [...choferes.map(c => ({ cl:c.id, nombre:c.nombre, tipo:"chofer" })), { cl:"isidra", nombre:nombreIs, tipo:"isidra" }];
+  const personaKr = { cl:"krisia", nombre:nombreKr, tipo:"krisia" };
+  // Krisia solo la ve y la registra administración (indisciplinas y su checklist).
+  const personasInc = esAdmin ? [...personasBase, personaKr] : personasBase;
+  const personasChk = personasInc;
+  // Indisciplinas vigentes (no anuladas) de una persona en los últimos N meses.
+  const indiscDe = (cl, meses) => {
+    const d = new Date(); d.setMonth(d.getMonth() - meses); const desde = isoDeFecha(d);
+    return (indiscAll || []).filter(r => r.persona === cl && !r.anulada && String(r.fecha) >= desde);
+  };
   const nombreDe = (cl) => (personasChk.find(x => x.cl === cl) || {}).nombre || cl;
   const quien = () => ({ registradoPor: usuario?.email || "", registradoPorNombre: usuario?.displayName || usuario?.email || "Usuario", registradoEl: new Date().toISOString() });
   const lunesMes = lunesDelMes(mes);
@@ -8306,6 +8383,12 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
     if (!n.fecha) { alert("Indica la fecha."); return; }
     if (!String(n.descripcion || "").trim()) { alert("Describe qué pasó."); return; }
     if (t.fotoObl && !n.archivo) { alert("El daño al vehículo requiere FOTO de evidencia."); return; }
+    const reg = t.indisc ? reglas.find(x => x.id === n.reglaId) : null;
+    if (t.indisc && !n.reglaId) { alert("Elige la regla que se incumplió (o \"Otra\")."); return; }
+    if (t.indisc && !n.accion) { alert("Indica la acción tomada."); return; }
+    // Conteos ANTES de guardar (el listener puede traer el registro nuevo antes del aviso).
+    const n12 = t.indisc ? indiscDe(per.cl, 12).length + 1 : 0;
+    const nMes = t.indisc ? (registros || []).filter(r => r.persona === per.cl && r.tipo === "indisciplina" && !r.anulada && mesRegistroKpi(r) === n.fecha.slice(0,7)).length + 1 : 0;
     setGuardando(true);
     try {
       let foto = null;
@@ -8313,7 +8396,15 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
       const id = "inc_" + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
       await onGuardar({ id, clase:"incidencia", persona: per.cl, personaNombre: per.nombre, tipo: t.id, tipoLabel: t.label,
         kpi: t.kpi[per.tipo] || "", fecha: n.fecha, descripcion: String(n.descripcion).trim().slice(0,500),
-        relacion: String(n.relacion || "").trim().slice(0,120), foto, anulada:false, ...quien() });
+        relacion: String(n.relacion || "").trim().slice(0,120), foto, anulada:false, ...quien(),
+        ...(t.indisc ? { reglaId: n.reglaId, reglaLabel: reg ? reg.label : "Otra: " + String(n.descripcion).trim().slice(0,80), grave: !!(reg && reg.grave),
+                         accion: n.accion, accionLabel: (ACCIONES_DISC.find(a => a.id === n.accion) || {}).label || "",
+                         versionTrabajador: String(n.version || "").trim().slice(0,500) } : {}) });
+      if (t.indisc) {
+        alert("Indisciplina registrada.\n\n• " + per.nombre + " lleva " + n12 + " en los últimos 12 meses." +
+              (n12 >= 3 ? " Corresponde ACTA ADMINISTRATIVA." : n12 === 2 ? " Corresponde amonestación por escrito." : "") +
+              "\n• Bono de " + nombreMesAnio(n.fecha.slice(0,7)) + ": " + textoIndisciplina(nMes) + ".");
+      }
       setNueva(null);
     } catch (e) {
       alert("No se pudo guardar: " + ((e && (e.code || e.message)) || e) + "\n\nSi menciona permisos, faltan las reglas de Firestore o Storage para Incidencias de personal.");
@@ -8362,15 +8453,20 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
 
   // ── Evaluación mensual de Krisia (k5) ──
   const evActual = (registros || []).find(r => r.clase === "evaluacion" && r.persona === "krisia" && r.kpi === "k5" && r.fecha === mes + "-01" && !r.anulada);
-  const ev = evDraft || (evActual ? { a: !!evActual.a, b: !!evActual.b, nota: evActual.nota || "" } : { a: null, b: null, nota: "" });
+  const ev = evDraft || (evActual ? { a: !!evActual.a, b: !!evActual.b, bModo: evActual.bModo || "manual", nota: evActual.nota || "" } : { a: null, b: null, bModo: "auto", nota: "" });
+  const bAutoMes = !!((auto.krisia || {})._k5bAuto);
+  const nEquipo = (auto.krisia || {})._equipoIndisc || 0;
   const guardarEv = async () => {
-    if (ev.a == null || ev.b == null) { alert("Responde los dos criterios."); return; }
+    if (ev.a == null) { alert("Responde el criterio A."); return; }
+    if (ev.bModo === "manual" && ev.b == null) { alert("Indica Sí o No en el criterio B, o deja el valor automático."); return; }
+    if (ev.bModo === "manual" && ev.b !== bAutoMes && !String(ev.nota || "").trim()) { alert("Modificaste el criterio B respecto a lo que dicen los registros: escribe el motivo en el comentario."); return; }
     setGuardando(true);
     try {
       const q = quien();
       await onGuardar({ id: "eval_krisia_k5_" + mes, clase:"evaluacion", persona:"krisia", personaNombre:nombreKr, kpi:"k5", fecha: mes + "-01",
-        a: ev.a, b: ev.b, nota: String(ev.nota || "").trim().slice(0,300), anulada:false,
-        historial: [...((evActual && evActual.historial) || []), { a: ev.a, b: ev.b, por: q.registradoPor, porNombre: q.registradoPorNombre, fecha: q.registradoEl }],
+        a: ev.a, bModo: ev.bModo, b: ev.bModo === "manual" ? !!ev.b : bAutoMes, bAutoAlGuardar: bAutoMes,
+        nota: String(ev.nota || "").trim().slice(0,300), anulada:false,
+        historial: [...((evActual && evActual.historial) || []), { a: ev.a, bModo: ev.bModo, b: ev.bModo === "manual" ? !!ev.b : bAutoMes, por: q.registradoPor, porNombre: q.registradoPorNombre, fecha: q.registradoEl }],
         ...(evActual ? { registradoPor: evActual.registradoPor, registradoPorNombre: evActual.registradoPorNombre, registradoEl: evActual.registradoEl,
                          actualizadoPor: q.registradoPor, actualizadoPorNombre: q.registradoPorNombre, actualizadoEl: q.registradoEl } : q) });
       setEvDraft(null);
@@ -8384,9 +8480,9 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
   // ── Resumen del mes (lo que pasa a Bonos) ──
   const Resumen = () => {
     const filas = [];
-    choferes.forEach(c => { const a = auto[c.id] || {}; filas.push({ n:c.nombre, v:[["Vehículo/carga (a3)",a.a3],["Quejas (a5)",a.a5],["Recepción (a6)",a.a6],["Revisión (a7)",a.a7],["Checklist (a8)",a.a8]] }); });
-    const i = auto.isidra || {}; filas.push({ n:nombreIs, v:[["Recepción (i1)",i.i1],["Revisión (i2)",i.i2],["Checklist (i3)",i.i3]] });
-    if (esAdmin) { const k = auto.krisia || {}; filas.push({ n:nombreKr, v:[["Checklist (k4)",k.k4],["Gestión de equipo (k5)",k.k5]] }); }
+    choferes.forEach(c => { const a = auto[c.id] || {}; filas.push({ n:c.nombre, pen:a._indisc, v:[["Vehículo/carga (a3)",a.a3],["Quejas (a5)",a.a5],["Recepción (a6)",a.a6],["Revisión (a7)",a.a7],["Checklist (a8)",a.a8]] }); });
+    const i = auto.isidra || {}; filas.push({ n:nombreIs, pen:i._indisc, v:[["Recepción (i1)",i.i1],["Revisión (i2)",i.i2],["Checklist (i3)",i.i3]] });
+    if (esAdmin) { const k = auto.krisia || {}; filas.push({ n:nombreKr, pen:k._indisc, v:[["Checklist (k4)",k.k4],["Gestión de equipo (k5)",k.k5]] }); }
     return (
       <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"12px 14px", marginBottom:14}}>
         <div style={{fontSize:13, fontWeight:800, color:C.text, marginBottom:6}}>📊 Lo que pasa a Bonos en {nombreMesAnio(mes)}</div>
@@ -8395,6 +8491,7 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
           <div key={f.n} style={{display:"flex", gap:8, flexWrap:"wrap", alignItems:"center", padding:"5px 0", borderTop:"1px solid "+C.border, fontSize:12}}>
             <b style={{color:C.text, minWidth:90}}>{f.n}</b>
             {f.v.map(([t, v]) => <span key={t} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:6, padding:"2px 8px", color:C.muted}}>{t}: <b style={{color:C.text}}>{v === "" || v == null ? "—" : v}</b></span>)}
+            {f.pen > 0 && <span style={{background:C.danger+"22", border:"1px solid "+C.danger, borderRadius:6, padding:"2px 8px", color:C.danger, fontWeight:800}}>⚠️ {textoIndisciplina(f.pen)}</span>}
           </div>
         ))}
         <div style={{fontSize:11, color:C.muted, marginTop:6}}>Choferes: "NA" en almacén = no hizo almacén ese mes. a3 y a5 pasan a "NA" si no tuvo rutas. "—" = sin registros (queda a captura manual).</div>
@@ -8417,6 +8514,8 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
       <div style={{display:"flex", gap:8, flexWrap:"wrap", marginBottom:14}}>
         {tabBtn("inc", "⚠️ Incidencias")}
         {tabBtn("chk", "✅ Checklist semanal")}
+        {tabBtn("exp", "📁 Expediente de indisciplinas")}
+        {tabBtn("reg", "📜 Reglamento")}
         {esAdmin && tabBtn("eval", "👥 Gestión de equipo (" + nombreKr + ")")}
       </div>
       {!registros ? <div style={{color:C.muted, padding:20}}>Cargando registros…</div> : <Resumen/>}
@@ -8425,7 +8524,7 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
       {registros && tab === "inc" && (
         <>
           {!nueva ? (
-            <Btn onClick={() => setNueva({ persona: (personasInc[0] || {}).cl || "", tipo:"", fecha: hoyISO(), descripcion:"", relacion:"", archivo:null })} style={{marginBottom:14}}>+ Registrar incidencia</Btn>
+            <Btn onClick={() => setNueva({ persona: (personasInc[0] || {}).cl || "", tipo:"", fecha: hoyISO(), descripcion:"", relacion:"", archivo:null, reglaId:"", accion:"", version:"" })} style={{marginBottom:14}}>+ Registrar incidencia</Btn>
           ) : (() => {
             const per = personasInc.find(x => x.cl === nueva.persona);
             const tipos = INC_TIPOS.filter(t => per && t.para.includes(per.tipo));
@@ -8438,16 +8537,44 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
                   {personasInc.map(x => <option key={x.cl} value={x.cl}>{x.nombre}{x.tipo === "chofer" ? " (chofer)" : ""}</option>)}
                 </select>
                 {lbl("Tipo *")}
-                <select value={nueva.tipo} onChange={e => setNueva(n => ({ ...n, tipo: e.target.value }))} style={inp}>
+                <select value={nueva.tipo} onChange={e => setNueva(n => ({ ...n, tipo: e.target.value, reglaId:"", accion:"" }))} style={inp}>
                   <option value="">— Elige —</option>
                   {tipos.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
                 </select>
+                {t && t.indisc && (() => {
+                  const aplicables = reglas.filter(r => r.activa !== false && (r.aplica === "todos" || (r.aplica === "chofer" && per && per.tipo === "chofer")));
+                  const n12 = per ? indiscDe(per.cl, 12).length : 0;
+                  const rg = reglas.find(r => r.id === nueva.reglaId);
+                  const sug = accionSugerida(n12 + 1, rg && rg.grave);
+                  return (
+                    <>
+                      {lbl("Regla incumplida *")}
+                      <select value={nueva.reglaId} onChange={e => { const r2 = reglas.find(r => r.id === e.target.value); setNueva(n => ({ ...n, reglaId: e.target.value, accion: n.accion || accionSugerida(n12 + 1, r2 && r2.grave) })); }} style={inp}>
+                        <option value="">— Elige —</option>
+                        {aplicables.map(r => <option key={r.id} value={r.id}>{r.id} · {r.label}{r.grave ? " (grave)" : ""}</option>)}
+                        <option value="otra">Otra (descríbela abajo)</option>
+                      </select>
+                      <div style={{marginTop:8, fontSize:12.5, color: n12 >= 2 ? C.danger : n12 === 1 ? C.accent : C.muted, fontWeight:700}}>
+                        {per ? per.nombre : ""} tiene {n12} indisciplina(s) en los últimos 12 meses. Acción sugerida: {(ACCIONES_DISC.find(a => a.id === sug) || {}).label}.
+                      </div>
+                      {lbl("Acción tomada *")}
+                      <select value={nueva.accion} onChange={e => setNueva(n => ({ ...n, accion: e.target.value }))} style={inp}>
+                        <option value="">— Elige —</option>
+                        {ACCIONES_DISC.map(a => <option key={a.id} value={a.id}>{a.label}{a.id === sug ? " (sugerida)" : ""}</option>)}
+                      </select>
+                    </>
+                  );
+                })()}
                 {lbl("Fecha en que ocurrió *")}
                 <input type="date" value={nueva.fecha} max={hoyISO()} onChange={e => setNueva(n => ({ ...n, fecha: e.target.value }))} style={inp}/>
                 {lbl("¿Qué pasó? *")}
                 <textarea value={nueva.descripcion} onChange={e => setNueva(n => ({ ...n, descripcion: e.target.value }))} rows={3} placeholder="Describe el hecho: qué, dónde, cómo se detectó" style={{...inp, resize:"vertical"}}/>
                 {lbl("Relacionado con (opcional)")}
                 <input value={nueva.relacion} onChange={e => setNueva(n => ({ ...n, relacion: e.target.value }))} placeholder="Orden #, ruta, cliente, proveedor…" style={inp}/>
+                {t && t.indisc && <>
+                  {lbl("Versión del trabajador (opcional, se puede agregar después)")}
+                  <textarea value={nueva.version} onChange={e => setNueva(n => ({ ...n, version: e.target.value }))} rows={2} placeholder="Lo que explica el trabajador sobre lo ocurrido" style={{...inp, resize:"vertical"}}/>
+                </>}
                 {lbl("Foto de evidencia" + (t && t.fotoObl ? " * (obligatoria)" : " (opcional)"))}
                 <label style={{display:"inline-block", border:"1px solid "+(nueva.archivo ? C.success : (t && t.fotoObl ? C.danger : C.border)), color: nueva.archivo ? C.success : C.text, borderRadius:8, padding:"9px 14px", fontSize:13, fontWeight:700, cursor:"pointer"}}>
                   {nueva.archivo ? "✓ " + nueva.archivo.name : "📷 Tomar o elegir foto"}
@@ -8477,8 +8604,13 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
                   <div style={{fontSize:13.5, fontWeight:800, color:C.text}}>{r.tipoLabel} · {r.personaNombre || nombreDe(r.persona)}</div>
                   <div style={{fontSize:12, color:C.muted}}>{fmtF(r.fecha)} · KPI {r.kpi}</div>
                 </div>
+                {r.tipo === "indisciplina" && <div style={{fontSize:12.5, color:C.accent, marginTop:4, fontWeight:700}}>Regla: {r.reglaLabel}{r.grave ? " (grave)" : ""} · Acción: {r.accionLabel || "—"}</div>}
                 <div style={{fontSize:13, color:C.text, marginTop:4, whiteSpace:"pre-wrap"}}>{r.descripcion}</div>
                 {r.relacion && <div style={{fontSize:12, color:C.muted, marginTop:2}}>Relacionado: {r.relacion}</div>}
+                {r.tipo === "indisciplina" && (r.versionTrabajador
+                  ? <div style={{fontSize:12.5, color:C.text, marginTop:4, background:C.surface, borderRadius:6, padding:"6px 9px"}}><b>Versión del trabajador:</b> {r.versionTrabajador}</div>
+                  : !r.anulada && <button onClick={async () => { const v = window.prompt("Versión del trabajador sobre lo ocurrido:"); if (!v || !v.trim()) return; try { await onGuardar({ id: r.id, versionTrabajador: v.trim().slice(0,500), versionRegistradaPor: usuario?.email || "", versionRegistradaEl: new Date().toISOString() }); } catch (e) { alert("No se pudo guardar: " + (e.message || e)); } }}
+                      style={{marginTop:4, border:"1px solid "+C.border, background:"transparent", color:C.info, borderRadius:6, padding:"4px 10px", fontSize:11.5, cursor:"pointer", fontFamily:"inherit"}}>+ Agregar versión del trabajador</button>)}
                 <div style={{display:"flex", gap:10, alignItems:"center", flexWrap:"wrap", marginTop:6, fontSize:11.5, color:C.muted}}>
                   {r.foto && r.foto.url && <a href={r.foto.url} target="_blank" rel="noreferrer"><img src={r.foto.url} alt="evidencia" style={{width:56, height:56, objectFit:"cover", borderRadius:6, border:"1px solid "+C.border}}/></a>}
                   <span>Registró {r.registradoPorNombre || r.registradoPor} · {r.registradoEl ? new Date(r.registradoEl).toLocaleString("es-MX") : ""}</span>
@@ -8538,23 +8670,104 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
         </>
       )}
 
+      {/* ── EXPEDIENTE DE INDISCIPLINAS ── */}
+      {tab === "exp" && (
+        !indiscAll ? <div style={{color:C.muted, padding:20}}>Cargando…</div> : (
+        <>
+          <div style={{fontSize:12, color:C.muted, marginBottom:10}}>Conteo de indisciplinas vigentes (no anuladas). Escalada sugerida en 12 meses: 1.ª llamada de atención verbal · 2.ª amonestación por escrito · 3.ª acta administrativa. Las reglas graves van directo a acta.</div>
+          {personasInc.map(per => {
+            const n3 = indiscDe(per.cl, 3).length, n6 = indiscDe(per.cl, 6).length, n12 = indiscDe(per.cl, 12).length;
+            const lista = (indiscAll || []).filter(r => r.persona === per.cl).sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+            const col = n12 >= 3 ? C.danger : n12 === 2 ? C.accent : n12 === 1 ? "#e0c14a" : C.success;
+            return (
+              <div key={per.cl} style={{background:C.card, border:"1px solid "+C.border, borderLeft:"4px solid "+col, borderRadius:10, padding:"12px 14px", marginBottom:10}}>
+                <div style={{display:"flex", justifyContent:"space-between", gap:8, flexWrap:"wrap", alignItems:"center"}}>
+                  <div style={{fontSize:14, fontWeight:800, color:C.text}}>{per.nombre}</div>
+                  <div style={{display:"flex", gap:6, fontSize:12}}>
+                    {[["3 meses", n3], ["6 meses", n6], ["12 meses", n12]].map(([t, v]) => <span key={t} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:6, padding:"2px 8px", color:C.muted}}>{t}: <b style={{color: v ? col : C.text}}>{v}</b></span>)}
+                  </div>
+                </div>
+                {n12 >= 2 && <div style={{fontSize:12.5, color:col, fontWeight:800, marginTop:6}}>{n12 >= 3 ? "⚠️ 3 o más en 12 meses: corresponde acta administrativa." : "⚠️ 2 en 12 meses: corresponde amonestación por escrito."}</div>}
+                {lista.length === 0 ? <div style={{fontSize:12, color:C.muted, marginTop:6}}>Sin indisciplinas registradas.</div> : lista.map(r => (
+                  <div key={r.id} style={{fontSize:12.5, color: r.anulada ? C.muted : C.text, borderTop:"1px solid "+C.border, padding:"6px 0", marginTop:6, textDecoration: r.anulada ? "line-through" : "none"}}>
+                    <b>{fmtF(r.fecha)}</b> · {r.reglaLabel}{r.grave ? " (grave)" : ""} · <span style={{color:C.accent}}>{r.accionLabel || "—"}</span>
+                    <div style={{color:C.muted, fontSize:12}}>{r.descripcion}{r.versionTrabajador ? " · Versión del trabajador: " + r.versionTrabajador : ""} · registró {r.registradoPorNombre || r.registradoPor}{r.anulada ? " · ANULADA: " + (r.motivoAnulacion || "") : ""}</div>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </>)
+      )}
+
+      {/* ── REGLAMENTO ── */}
+      {tab === "reg" && (
+        <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"14px 16px"}}>
+          <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", gap:8, flexWrap:"wrap"}}>
+            <div style={{fontSize:15, fontWeight:800, color:C.text}}>Reglamento operativo</div>
+            {esAdmin && !regEdit && <Btn size="sm" variant="ghost" onClick={() => setRegEdit(reglas.map(r => ({ ...r })))}>✏️ Editar</Btn>}
+          </div>
+          <div style={{fontSize:12, color:C.muted, margin:"4px 0 10px"}}>Las reglas se usan al registrar una indisciplina. No se borran: se desactivan, para que los registros anteriores conserven su texto.</div>
+          {!regEdit ? reglas.map(r => (
+            <div key={r.id} style={{display:"flex", gap:10, padding:"7px 0", borderTop:"1px solid "+C.border, fontSize:13, color: r.activa === false ? C.muted : C.text, textDecoration: r.activa === false ? "line-through" : "none"}}>
+              <b style={{minWidth:36}}>{r.id}</b>
+              <div style={{flex:1}}>{r.label}{r.grave ? <span style={{color:C.danger, fontWeight:800}}> · grave</span> : null}</div>
+              <span style={{fontSize:11.5, color:C.muted}}>{r.aplica === "chofer" ? "Choferes" : "Todos"}</span>
+            </div>
+          )) : (
+            <>
+              {regEdit.map((r, i) => (
+                <div key={r.id} style={{display:"flex", gap:8, alignItems:"center", padding:"6px 0", borderTop:"1px solid "+C.border, flexWrap:"wrap"}}>
+                  <b style={{minWidth:36, color:C.text, fontSize:13}}>{r.id}</b>
+                  <input value={r.label} onChange={e => setRegEdit(x => x.map((y, j) => j === i ? { ...y, label: e.target.value } : y))} style={{...inp, flex:"1 1 260px", width:"auto", padding:"7px 10px", fontSize:13}}/>
+                  <select value={r.aplica} onChange={e => setRegEdit(x => x.map((y, j) => j === i ? { ...y, aplica: e.target.value } : y))} style={{...inp, width:"auto", padding:"7px 10px", fontSize:12.5}}>
+                    <option value="todos">Todos</option><option value="chofer">Choferes</option>
+                  </select>
+                  <label style={{fontSize:12, color:C.muted, display:"flex", gap:4, alignItems:"center"}}><input type="checkbox" checked={!!r.grave} onChange={e => setRegEdit(x => x.map((y, j) => j === i ? { ...y, grave: e.target.checked } : y))}/> grave</label>
+                  <label style={{fontSize:12, color:C.muted, display:"flex", gap:4, alignItems:"center"}}><input type="checkbox" checked={r.activa !== false} onChange={e => setRegEdit(x => x.map((y, j) => j === i ? { ...y, activa: e.target.checked } : y))}/> activa</label>
+                </div>
+              ))}
+              <div style={{display:"flex", gap:8, marginTop:12, flexWrap:"wrap"}}>
+                <Btn size="sm" variant="ghost" onClick={() => setRegEdit(x => { const nums = x.map(y => parseInt(String(y.id).replace(/\D/g, "")) || 0); const id = "R" + String(Math.max(0, ...nums) + 1).padStart(2, "0"); return [...x, { id, aplica:"todos", label:"", activa:true }]; })}>+ Agregar regla</Btn>
+                <Btn size="sm" onClick={async () => {
+                  if (regEdit.some(r => !String(r.label || "").trim())) { alert("Hay reglas sin texto."); return; }
+                  try { await setDoc(doc(db, "config", "reglamento"), { reglas: regEdit.map(r => ({ id:r.id, aplica:r.aplica, label:String(r.label).trim(), grave:!!r.grave, activa: r.activa !== false })), actualizadoPor: usuario?.email || "", actualizado: new Date().toISOString() }); setRegEdit(null); }
+                  catch (e) { alert("No se pudo guardar: " + (e.message || e)); }
+                }}>Guardar reglamento</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => setRegEdit(null)}>Cancelar</Btn>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* ── EVALUACIÓN MENSUAL DE KRISIA (k5) — solo administración ── */}
       {registros && tab === "eval" && esAdmin && (
         <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"14px 16px"}}>
           <div style={{fontSize:15, fontWeight:800, color:C.text}}>Gestión de equipo · {nombreKr} · {nombreMesAnio(mes)}</div>
           <div style={{fontSize:12, color:C.muted, marginBottom:8}}>KPI k5 del bono. Cada criterio cumplido vale la mitad del rubro.</div>
-          {[["a", "A) Autonomía operativa del equipo", "El equipo completó checklists y tareas rutinarias sin intervención directa de gerencia."],
-            ["b", "B) Cero incidencias disciplinarias", "Ningún integrante del equipo tuvo falta, conflicto o incidencia que requiriera intervención formal."]].map(([k, t, d]) => (
-            <div key={k} style={{padding:"8px 0", borderTop:"1px solid "+C.border}}>
-              <div style={{fontSize:13.5, color:C.text, fontWeight:700}}>{t}</div>
-              <div style={{fontSize:12, color:C.muted, marginBottom:6}}>{d}</div>
-              <div style={{display:"flex", gap:8}}>
-                <button onClick={() => setEvDraft({ ...ev, [k]: true })} style={sel(ev[k] === true, C.success)}>✓ Sí</button>
-                <button onClick={() => setEvDraft({ ...ev, [k]: false })} style={sel(ev[k] === false, C.danger)}>✗ No</button>
-              </div>
+          <div style={{padding:"8px 0", borderTop:"1px solid "+C.border}}>
+            <div style={{fontSize:13.5, color:C.text, fontWeight:700}}>A) Autonomía operativa del equipo</div>
+            <div style={{fontSize:12, color:C.muted, marginBottom:6}}>El equipo completó checklists y tareas rutinarias sin intervención directa de gerencia.</div>
+            <div style={{display:"flex", gap:8}}>
+              <button onClick={() => setEvDraft({ ...ev, a: true })} style={sel(ev.a === true, C.success)}>✓ Sí</button>
+              <button onClick={() => setEvDraft({ ...ev, a: false })} style={sel(ev.a === false, C.danger)}>✗ No</button>
             </div>
-          ))}
-          <input value={ev.nota} onChange={e => setEvDraft({ ...ev, nota: e.target.value })} placeholder="Comentario / sustento (recomendado si algún criterio es No)" style={{...inp, marginTop:8}}/>
+          </div>
+          <div style={{padding:"8px 0", borderTop:"1px solid "+C.border}}>
+            <div style={{fontSize:13.5, color:C.text, fontWeight:700}}>B) Cero incidencias disciplinarias del equipo</div>
+            <div style={{fontSize:12, color:C.muted, marginBottom:6}}>Sale solo de las indisciplinas registradas en el mes (choferes e {nombreIs}). Puedes darle visto bueno o modificarlo.</div>
+            <div style={{fontSize:13, fontWeight:800, color: bAutoMes ? C.success : C.danger, marginBottom:6}}>
+              Según los registros: {bAutoMes ? "✓ Sí cumple (0 indisciplinas del equipo)" : "✗ No cumple (" + nEquipo + " indisciplina(s) del equipo)"}
+            </div>
+            <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
+              <button onClick={() => setEvDraft({ ...ev, bModo: "auto" })} style={sel(ev.bModo === "auto", C.info)}>👍 Visto bueno (usar registros)</button>
+              <button onClick={() => setEvDraft({ ...ev, bModo: "manual", b: true })} style={sel(ev.bModo === "manual" && ev.b === true, C.success)}>Modificar: Sí</button>
+              <button onClick={() => setEvDraft({ ...ev, bModo: "manual", b: false })} style={sel(ev.bModo === "manual" && ev.b === false, C.danger)}>Modificar: No</button>
+            </div>
+            {ev.bModo === "auto" && <div style={{fontSize:11.5, color:C.muted, marginTop:5}}>Con visto bueno, si después se registra o anula una indisciplina de este mes, el criterio se actualiza solo.</div>}
+          </div>
+          <input value={ev.nota} onChange={e => setEvDraft({ ...ev, nota: e.target.value })} placeholder={ev.bModo === "manual" && ev.b !== bAutoMes ? "Motivo de la modificación del criterio B *" : "Comentario / sustento (recomendado si algún criterio es No)"} style={{...inp, marginTop:8}}/>
           <div style={{display:"flex", gap:10, alignItems:"center", marginTop:10, flexWrap:"wrap"}}>
             <Btn onClick={guardarEv} disabled={guardando}>{evActual ? "Actualizar evaluación" : "Guardar evaluación"}</Btn>
             {evActual && <span style={{fontSize:11.5, color:C.muted}}>{evActual.actualizadoPorNombre ? "Actualizó " + evActual.actualizadoPorNombre + " · " + new Date(evActual.actualizadoEl).toLocaleString("es-MX") : "Registró " + (evActual.registradoPorNombre || evActual.registradoPor)}</span>}

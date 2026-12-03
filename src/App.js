@@ -4499,7 +4499,7 @@ function ParamsBordado({ P, onGuardar, abierto, setAbierto }){
 }
 
 // ── Ficha de módulo estilo Odoo (ícono + badge + etiqueta + mini-dato) ──────
-const HOME_TILES_ORDEN_DEF = ["lista","calendario","dashboard","kanban","carga","rutas","remisiones","arreglos","proveedores","caja","paqueteria","pagos","cotizador","bonos","clasificacion","checador","cfgsemaforo","usuarios","abrir-checador"];
+const HOME_TILES_ORDEN_DEF = ["lista","calendario","dashboard","kanban","carga","rutas","remisiones","arreglos","proveedores","caja","paqueteria","pagos","cotizador","bonos","incidencias","clasificacion","checador","cfgsemaforo","usuarios","abrir-checador"];
 function ModTile({ onClick, children, label, stat, badge, badgeColor, order, reordenando, dnd }) {
   const mob = typeof window !== "undefined" && window.innerWidth < 600;
   return (
@@ -7200,9 +7200,9 @@ const BONOS_DEF = {
         ev:v=> v>=97?{p:1,n:"Meta cumplida (≥97%)"}:v>=94?{p:0.7,n:"Parcial (94–96.9%)"}:{p:0,n:"No cumplido (<94%)"} },
       { id:"k3", label:"Control de mermas", peso:0.20, auto:true, autoKey:"mermas", umb:{tipo:"max",meta:0.5,parcial:1,pp:0.5}, cap:"% de mermas sobre piezas del mes (registradas en Retrabajo)",
         ev:v=> v<=0.5?{p:1,n:"Meta cumplida (≤0.5%)"}:v<1?{p:0.5,n:"Parcial (0.51–0.99%)"}:{p:0,n:"No cumplido (≥1%)"} },
-      { id:"k4", label:"Orden y disciplina operativa", peso:0.10, cap:"semanas con checklist (0–4)",
+      { id:"k4", label:"Orden y disciplina operativa", peso:0.10, auto:true, reg:true, soloAdmin:true, cap:"semanas con checklist (0–4) · del Checklist semanal que registra administración en Incidencias de personal",
         ev:v=> v==4?{p:1,n:"Meta cumplida (4/4)"}:v>=2?{p:0.5,n:"Parcial (2–3/4)"}:{p:0,n:"No cumplido (0–1/4)"} },
-      { id:"k5", label:"Gestión de equipo", peso:0.05, cap:"2 = ambos, 1 = uno, 0 = ninguno",
+      { id:"k5", label:"Gestión de equipo", peso:0.05, auto:true, reg:true, soloAdmin:true, cap:"2 = ambos, 1 = uno, 0 = ninguno · de la evaluación mensual que registra administración en Incidencias de personal",
         ev:v=> v==2?{p:1,n:"Ambos criterios"}:v==1?{p:0.5,n:"Un criterio"}:{p:0,n:"Ninguno"} },
     ],
   },
@@ -7213,28 +7213,28 @@ const BONOS_DEF = {
         ev:v=> v>=97?{p:1,n:"Meta cumplida (≥97%)"}:v>=94?{p:0.5,n:"Parcial (94–96.9%)"}:{p:0,n:"No cumplido (<94%)"} },
       { id:"a2", label:"Tasa de entregas ejecutadas", peso:0.12, auto:true, autoKey:"entregasEjec", na:true, grupo:"ruta", umb:{tipo:"min",meta:97,parcial:94,pp:0.5}, cap:"% (entregas ejecutadas / evaluables × 100). Excluye incidencias validadas. NA = sin rutas",
         ev:v=> v>=97?{p:1,n:"Meta cumplida (≥97%)"}:v>=94?{p:0.5,n:"Parcial (94–96.9%)"}:{p:0,n:"No cumplido (<94%)"} },
-      { id:"a3", label:"Cuidado del vehículo y carga", peso:0.12, na:true, grupo:"ruta", cap:"2 = ambos OK, 1 = uno, 0 = ninguno. NA = sin rutas",
+      { id:"a3", label:"Cuidado del vehículo y carga", peso:0.12, auto:true, reg:true, na:true, grupo:"ruta", cap:"2 = sin daño al vehículo ni a la carga, 1 = uno, 0 = ambos (Incidencias de personal). NA = sin rutas",
         ev:v=> v==2?{p:1,n:"Sin daños ni reportes"}:v==1?{p:0.5,n:"Un criterio"}:{p:0,n:"Con daños/reportes"} },
       { id:"a4", label:"Cumplimiento operativo y documental", peso:0.12, auto:true, autoKey:"docs", na:true, grupo:"ruta", umb:{tipo:"min",meta:98,parcial:85,pp:0.5}, cap:"% documentación entregada (factura/albarán/remisión en entregas + orden de trabajo en externos). NA = sin rutas",
         ev:v=> v>98?{p:1,n:"Meta cumplida (>98%)"}:v>=85?{p:0.5,n:"Parcial (85–98%)"}:{p:0,n:"No cumplido (<85%)"} },
-      { id:"a5", label:"Calidad en el servicio", peso:0.12, na:true, grupo:"ruta", cap:"número de quejas (0 = meta). NA = sin rutas",
+      { id:"a5", label:"Calidad en el servicio", peso:0.12, auto:true, reg:true, na:true, grupo:"ruta", cap:"número de quejas registradas en Incidencias de personal (0 = meta). NA = sin rutas",
         ev:v=> v==0?{p:1,n:"Sin quejas"}:v==1?{p:0.2,n:"1 queja (parcial)"}:{p:0,n:"2+ quejas"} },
-      { id:"a6", label:"Exactitud en recepción y acomodo", peso:0.15, na:true, grupo:"almacen", cap:"número de errores (0 = meta). NA = sin almacén este mes",
+      { id:"a6", label:"Exactitud en recepción y acomodo", peso:0.15, auto:true, reg:true, na:true, grupo:"almacen", cap:"número de errores registrados en Incidencias de personal (0 = meta). NA = sin almacén este mes",
         ev:v=> v==0?{p:1,n:"Sin errores"}:v==1?{p:0.35,n:"1 error (parcial)"}:{p:0,n:"2+ errores"} },
-      { id:"a7", label:"Calidad en revisión de prendas", peso:0.13, na:true, grupo:"almacen", cap:"prendas defectuosas no detectadas (0 = meta). NA = sin almacén",
+      { id:"a7", label:"Calidad en revisión de prendas", peso:0.13, auto:true, reg:true, na:true, grupo:"almacen", cap:"prendas defectuosas no detectadas, registradas en Incidencias de personal (0 = meta). NA = sin almacén",
         ev:v=> v==0?{p:1,n:"Sin fallas"}:v==1?{p:0.35,n:"1 no detectada (parcial)"}:{p:0,n:"2+ no detectadas"} },
-      { id:"a8", label:"Orden, limpieza y check list", peso:0.12, na:true, grupo:"almacen", cap:"semanas con check list (ubicaciones, etiquetado, limpieza, PEPS). NA = sin almacén",
+      { id:"a8", label:"Orden, limpieza y check list", peso:0.12, auto:true, reg:true, na:true, grupo:"almacen", cap:"semanas con check list cumplido (0–4, proporcional a las semanas que hizo almacén). NA = sin almacén",
         ev:v=> v==4?{p:1,n:"Meta cumplida (4/4)"}:v>=2?{p:0.5,n:"Parcial (2–3/4)"}:{p:0,n:"No cumplido (0–1/4)"} },
     ],
   },
   isidra: {
     nombre:"Isidra", puesto:"Aux. de Almacén y Costura", naKpi:"i6", naReparto:"prop",
     kpis: [
-      { id:"i1", label:"Exactitud en recepción y acomodo", peso:0.25, cap:"número de errores",
+      { id:"i1", label:"Exactitud en recepción y acomodo", peso:0.25, auto:true, reg:true, cap:"número de errores registrados en Incidencias de personal",
         ev:v=> v==0?{p:1,n:"Sin errores"}:v<=2?{p:0.5,n:"1–2 errores"}:{p:0,n:"3+ errores"} },
-      { id:"i2", label:"Calidad en revisión de prendas", peso:0.20, cap:"prendas no detectadas",
+      { id:"i2", label:"Calidad en revisión de prendas", peso:0.20, auto:true, reg:true, cap:"prendas no detectadas, registradas en Incidencias de personal",
         ev:v=> v==0?{p:1,n:"Sin fallas"}:v==1?{p:0.5,n:"1 no detectada"}:{p:0,n:"2+ no detectadas"} },
-      { id:"i3", label:"Orden, limpieza y checklist", peso:0.15, cap:"semanas con checklist (0–4)",
+      { id:"i3", label:"Orden, limpieza y checklist", peso:0.15, auto:true, reg:true, cap:"semanas con checklist cumplido (0–4) · del Checklist semanal de Incidencias de personal",
         ev:v=> v==4?{p:1,n:"Meta cumplida (4/4)"}:v>=2?{p:0.5,n:"Parcial (2–3/4)"}:{p:0,n:"No cumplido (0–1/4)"} },
       { id:"i5", label:"Cumplimiento de fechas (arreglos y costura)", peso:0.20, auto:true, autoKey:"cumplFechas", na:true, umb:{tipo:"min",meta:95,parcial:85,pp:0.5}, cap:"% de arreglos y trabajos de costura terminados en o antes de la fecha compromiso (módulo Arreglos). NA = sin trabajos este mes",
         ev:v=> v>=95?{p:1,n:"Meta cumplida (≥95%)"}:v>=85?{p:0.5,n:"Parcial (85–94.9%)"}:{p:0,n:"No cumplido (<85%)"} },
@@ -7359,8 +7359,121 @@ function capsConAuto(def, capturas, autoCl){
   (def.kpis || []).forEach(k => {
     const val = out[k.id]; const av = autoCl[k.id];
     if ((val==="" || val==null) && k.na && esNAval(av)) out[k.id] = av;
+    // KPIs con sustento en Incidencias de personal: el valor del registro se aplica solo.
+    else if ((val==="" || val==null) && k.reg && av!=="" && av!=null) out[k.id] = av;
   });
   return out;
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// INCIDENCIAS DE PERSONAL — sustento de los KPIs de criterio de los bonos
+// (choferes a3, a5–a8 · Isidra i1–i3 · Krisia k4–k5). Colección `registrosKpi`.
+// Nada se borra: un registro equivocado se ANULA con motivo.
+// ══════════════════════════════════════════════════════════════════════════
+const REG_KPI_DESDE = "2026-12";   // períodos anteriores siguen con captura manual
+const INC_TIPOS = [
+  { id:"vehiculo",  label:"Daño al vehículo",                    para:["chofer"],           kpi:{ chofer:"a3" }, fotoObl:true },
+  { id:"carga",     label:"Daño o pérdida de carga / mercancía", para:["chofer"],           kpi:{ chofer:"a3" } },
+  { id:"queja",     label:"Queja de cliente o externo",          para:["chofer"],           kpi:{ chofer:"a5" } },
+  { id:"recepcion", label:"Error en recepción o acomodo",        para:["chofer","isidra"],  kpi:{ chofer:"a6", isidra:"i1" } },
+  { id:"revision",  label:"Prenda defectuosa no detectada",      para:["chofer","isidra"],  kpi:{ chofer:"a7", isidra:"i2" } },
+];
+const CHK_ITEMS = [
+  { id:"ubicaciones", label:"Ubicaciones correctas" },
+  { id:"etiquetado",  label:"Etiquetado" },
+  { id:"limpieza",    label:"Limpieza" },
+  { id:"peps",        label:"PEPS (primeras entradas, primeras salidas)" },
+];
+function tipoPersonaKpi(cl){ return cl === "isidra" ? "isidra" : cl === "krisia" ? "krisia" : "chofer"; }
+function isoDeFecha(d){ return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
+// Lunes de la semana de una fecha ISO (la semana se identifica por su lunes).
+function lunesDe(iso){ const d = new Date(iso + "T12:00:00"); const dw = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dw); return isoDeFecha(d); }
+// Una semana pertenece al mes en que cae su JUEVES (regla ISO: el mes que tiene la mayoría de sus días).
+function mesDeSemana(lunes){ const d = new Date(lunes + "T12:00:00"); d.setDate(d.getDate() + 3); return isoDeFecha(d).slice(0,7); }
+// Mes al que cuenta un registro: el checklist por su semana; lo demás por su fecha.
+function mesRegistroKpi(r){ return r && r.clase === "checklist" ? mesDeSemana(String(r.fecha || "")) : String((r && r.fecha) || "").slice(0,7); }
+// Semanas de un mes = los lunes cuya semana pertenece al mes (4 o 5).
+function lunesDelMes(periodo){
+  const [y, m] = periodo.split("-").map(Number); const out = [];
+  const d = new Date(y, m - 1, 1, 12); d.setDate(d.getDate() - 3);
+  while (d.getDay() !== 1) d.setDate(d.getDate() + 1);
+  while (mesDeSemana(isoDeFecha(d)) === periodo) { out.push(isoDeFecha(d)); d.setDate(d.getDate() + 7); }
+  return out;
+}
+function fmtSemana(lunes){
+  const a = new Date(lunes + "T12:00:00"), b = new Date(a); b.setDate(b.getDate() + 6);
+  const f = x => x.getDate() + " " + MESES_NOMBRE[x.getMonth()].slice(0,3);
+  return "Semana del " + f(a) + " al " + f(b);
+}
+// Valores de KPI que salen de los registros del mes. Devuelve { [persona]: { kpi: valor } }.
+// Reglas:
+//  · Incidencias: se cuentan las NO anuladas del mes por tipo.
+//  · a3 = 2 − (hubo daño al vehículo) − (hubo daño/pérdida de carga).
+//  · Checklist: semanas "cumple" llevadas a escala 0–4. Isidra y Krisia: sobre todas las semanas
+//    del mes menos las marcadas "No aplica"; una semana sin registro cuenta como NO cumplida.
+//    Choferes: sobre las semanas en que hicieron almacén (las registradas); sin ninguna → NA.
+//  · Sin ningún checklist de Isidra/Krisia en el mes → vacío (queda a captura manual).
+function autoRegistrosKpi(periodo, registros, choferes){
+  const regs = (registros || []).filter(r => !r.anulada && mesRegistroKpi(r) === periodo);
+  const lunes = lunesDelMes(periodo);
+  const inc = (cl, tipo) => regs.filter(r => r.clase === "incidencia" && r.persona === cl && r.tipo === tipo).length;
+  const chk = (cl) => regs.filter(r => r.clase === "checklist" && r.persona === cl);
+  const esc = (cump, den) => den > 0 ? Math.round(cump / den * 4) : "";
+  const fijas = (cl) => {
+    const c = chk(cl); if (!c.length) return "";
+    const na = c.filter(r => r.estado === "na").length;
+    return esc(c.filter(r => r.estado === "cumple").length, lunes.length - na);
+  };
+  const out = {};
+  (choferes || []).forEach(ch => {
+    const cl = ch.id; const c = chk(cl).filter(r => r.estado !== "na");
+    const nRec = inc(cl, "recepcion"), nRev = inc(cl, "revision");
+    const almacen = c.length > 0 || nRec > 0 || nRev > 0;
+    out[cl] = {
+      a3: 2 - (inc(cl, "vehiculo") > 0 ? 1 : 0) - (inc(cl, "carga") > 0 ? 1 : 0),
+      a5: inc(cl, "queja"),
+      a6: almacen ? nRec : "NA",
+      a7: almacen ? nRev : "NA",
+      a8: c.length ? esc(c.filter(r => r.estado === "cumple").length, c.length) : "NA",
+    };
+  });
+  out.isidra = { i1: inc("isidra", "recepcion"), i2: inc("isidra", "revision"), i3: fijas("isidra") };
+  const ev = regs.filter(r => r.clase === "evaluacion" && r.persona === "krisia" && r.kpi === "k5")
+                 .sort((a, b) => String(a.actualizadoEl || a.registradoEl || "").localeCompare(String(b.actualizadoEl || b.registradoEl || ""))).pop();
+  out.krisia = { k4: fijas("krisia"), k5: ev ? ((ev.a ? 1 : 0) + (ev.b ? 1 : 0)) : "" };
+  return out;
+}
+// Registros que sustentan un KPI de una persona en un mes (para "ver registros" en Bonos).
+function registrosDeKpi(periodo, registros, cl, kid){
+  return (registros || []).filter(r => mesRegistroKpi(r) === periodo && r.persona === cl && (
+    (r.clase === "incidencia" && r.kpi === kid) ||
+    (r.clase === "checklist" && ["a8","i3","k4"].includes(kid)) ||
+    (r.clase === "evaluacion" && r.kpi === kid)
+  )).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+}
+// Sube una evidencia (foto o archivo) a Storage. Las fotos grandes se reducen antes de subir.
+async function reducirFoto(file, maxDim){
+  if (!/^image\/(jpeg|png|webp|heic|heif)/i.test(file.type || "") || file.size < 700 * 1024) return file;
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+    const k = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const cv = document.createElement("canvas"); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+    URL.revokeObjectURL(url);
+    const blob = await new Promise(ok => cv.toBlob(ok, "image/jpeg", 0.82));
+    return blob || file;
+  } catch (e) { return file; }
+}
+async function subirEvidencia(file, carpeta, usuario){
+  const blob = await reducirFoto(file, 1600);
+  const limpio = String(file.name || "foto.jpg").replace(/[^\w.\-]+/g, "_").slice(-60);
+  const path = "evidencias/" + carpeta + "/" + Date.now().toString(36) + "_" + limpio;
+  const r = sRef(storage, path);
+  await uploadBytes(r, blob, { contentType: blob.type || file.type || "application/octet-stream" });
+  const url = await getDownloadURL(r);
+  return { nombre: file.name || "foto", url, path, tipo: blob.type || file.type || "", tam: blob.size || file.size || 0,
+           subidoPor: usuario?.email || "", fecha: new Date().toISOString() };
 }
 // Valores que la app puede pre-llenar automáticamente para un período "YYYY-MM"
 function piezasOrden(o){
@@ -7370,7 +7483,7 @@ function piezasOrden(o){
 function mermasOrden(o){
   return ((o && o.mermas) || []).reduce((s,m) => s + (parseInt(m.cantidad)||0), 0);
 }
-function autoValoresBonos(periodo, ordenes, rutas, choferes, arreglos){
+function autoValoresBonos(periodo, ordenes, rutas, choferes, arreglos, regKpi){
   const [Y, M] = periodo.split("-").map(Number);
   const desde = periodo + "-01";
   const hasta = periodo + "-" + String(new Date(Y, M, 0).getDate()).padStart(2, "0"); // último día real del mes
@@ -7421,6 +7534,14 @@ function autoValoresBonos(periodo, ordenes, rutas, choferes, arreglos){
   }
   const out = { krisia:{ k2:cumplPedidos, k3:mermasPct }, isidra:{ i5:iCumpl, i6:iCalidad } };
   (choferes||[]).forEach(c => { out[c.id] = kpiChofer(rutasMesTodas.filter(r => r.choferId === c.id)); });
+  // KPIs con sustento en Incidencias de personal (solo si los registros del mes están cargados).
+  if (regKpi && regKpi.items && periodo >= REG_KPI_DESDE && periodo >= String(regKpi.desde || "").slice(0,7)) {
+    const reg = autoRegistrosKpi(periodo, regKpi.items, choferes);
+    out.krisia = { ...out.krisia, ...reg.krisia };
+    out.isidra = { ...out.isidra, ...reg.isidra };
+    // Lo de rutas va encima: un chofer sin rutas deja a3/a5 en "NA" aunque haya registros.
+    (choferes||[]).forEach(c => { out[c.id] = { ...(reg[c.id] || {}), ...(out[c.id] || {}) }; });
+  }
   return out;
 }
 // Recibo imprimible (solo admin)
@@ -7751,7 +7872,8 @@ function Paqueteria({ rol, onBuscar, onGuardar, onImprimir, onUltimos, envioInic
   );
 }
 
-function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos = [], esAdmin, onGuardar, onImprimir, onGuardarSalarios, kpiCfg, onGuardarKpiCfg }){
+function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos = [], esAdmin, onGuardar, onImprimir, onGuardarSalarios, kpiCfg, onGuardarKpiCfg, registrosKpi }){
+  const [verReg, setVerReg] = useState("");   // "cl|kid" con la lista de registros desplegada
   // Definición vigente (con objetivos editados). Con kpiCfg vacío = reglas de siempre.
   const defDe = (cl) => bonosDefEfectiva(cl, kpiCfg);
   const [p, setP] = useState(null);
@@ -7962,9 +8084,22 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
 
   // ── EDITOR ──
   const cerrado = p.estado === "cerrado";
-  const auto = autoValoresBonos(p.periodo, ordenes, rutas, choferes, arreglos);
+  const auto = autoValoresBonos(p.periodo, ordenes, rutas, choferes, arreglos, registrosKpi);
+  // Un valor capturado a mano que difiere del que dan los registros necesita justificación.
+  const difiereDeReg = (k, cl) => {
+    if (!k.reg) return false;
+    const raw = ((p.capturas || {})[cl] || {})[k.id];
+    const av = (auto[cl] || {})[k.id];
+    return raw !== "" && raw != null && av !== "" && av != null && String(raw).trim().toUpperCase() !== String(av).toUpperCase();
+  };
   const setCap = (cl, kid, val) => { if (cerrado) return; setP(prev => ({ ...prev, capturas:{ ...prev.capturas, [cl]:{ ...(prev.capturas[cl]||{}), [kid]:val } } })); };
   const guardar = async (estado) => {
+    // Justificación obligatoria cuando se corrige a mano un KPI que sale de los registros.
+    const sinJust = [];
+    personasBono(p, choferes, kpiCfg).forEach(per => per.def.kpis.forEach(k => {
+      if (difiereDeReg(k, per.cl) && !String(((p.justif || {})[per.cl] || {})[k.id] || "").trim()) sinJust.push(per.nombre + " · " + k.label);
+    }));
+    if (sinJust.length) { alert("Estos valores se corrigieron a mano y difieren de los registros de Incidencias de personal. Escribe la justificación de cada uno:\n\n• " + sinJust.join("\n• ")); return; }
     setGuardando(true);
     try {
       const payload = { ...p, id:p.periodo };
@@ -8045,6 +8180,7 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
                       <div style={{fontSize:11, color:C2.muted}}>{k.cap}{k.auto ? <span style={{color:C2.accent}}> · sugerido por sistema{k.estim?" (estimado)":""}: {autoVal===""||autoVal==null?"s/d":autoVal}</span> : null}</div>
                     </div>
                     <input value={val==null?"":val} onChange={e=>setCap(cl,k.id,e.target.value)}
+                      readOnly={!!k.soloAdmin && !esAdmin} title={k.soloAdmin && !esAdmin ? "Solo administración" : ""}
                       placeholder={k.na?"0 / 1 / NA":"—"}
                       style={{width:90, background:prell?"#2a1f0e":C2.surface, border:"1px solid "+(prell?C2.accent:C2.border), borderRadius:6, color:C2.text, padding:"7px 9px", fontSize:13, outline:"none", textAlign:"center"}}/>
                     <div style={{flex:"1 1 150px", minWidth:130}}>
@@ -8053,6 +8189,36 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
                       </div>
                       {esAdmin && fila ? <div style={{fontSize:11, color:C2.muted}}>{Math.round(fila.pago*100)}% · ${fmtMoney(fila.bono)}</div> : null}
                     </div>
+                    {k.reg && p.periodo >= REG_KPI_DESDE && (() => {
+                      const lista = registrosDeKpi(p.periodo, (registrosKpi && registrosKpi.items) || [], cl, k.id);
+                      const abierto = verReg === cl + "|" + k.id;
+                      return (
+                        <div style={{flexBasis:"100%"}}>
+                          <button onClick={() => setVerReg(abierto ? "" : cl + "|" + k.id)} style={{background:"none", border:"none", color:C2.info, fontSize:11.5, cursor:"pointer", padding:0, fontFamily:"inherit"}}>
+                            {abierto ? "▾" : "▸"} 📋 {lista.filter(r => !r.anulada).length} registro(s) que sustentan este KPI{!registrosKpi ? " (cargando…)" : ""}
+                          </button>
+                          {abierto && (
+                            <div style={{marginTop:6, background:C2.surface, border:"1px solid "+C2.border, borderRadius:8, padding:"6px 10px"}}>
+                              {lista.length === 0 && <div style={{fontSize:12, color:C2.muted}}>Sin registros este mes.</div>}
+                              {lista.map(r => (
+                                <div key={r.id} style={{fontSize:12, color: r.anulada ? C2.muted : C2.text, padding:"4px 0", borderBottom:"1px solid "+C2.border, textDecoration: r.anulada ? "line-through" : "none"}}>
+                                  <b>{String(r.fecha).split("-").reverse().join("/")}</b> · {r.clase === "incidencia" ? r.tipoLabel : r.clase === "checklist" ? fmtSemana(r.fecha) + " — " + (r.estado === "cumple" ? "Cumple" : r.estado === "na" ? "No aplica" : "No cumple") : "Evaluación: autonomía " + (r.a ? "Sí" : "No") + " · sin disciplinarias " + (r.b ? "Sí" : "No")}
+                                  {r.descripcion ? " — " + r.descripcion : ""}{r.nota ? " — " + r.nota : ""}
+                                  {r.foto && r.foto.url ? <> · <a href={r.foto.url} target="_blank" rel="noreferrer" style={{color:C2.info}}>foto</a></> : null}
+                                  <span style={{color:C2.muted}}> · {r.registradoPorNombre || r.registradoPor}{r.anulada ? " · ANULADO: " + (r.motivoAnulacion || "") : ""}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {difiereDeReg(k, cl) && (
+                            <input value={((p.justif || {})[cl] || {})[k.id] || ""} disabled={cerrado}
+                              onChange={e => { const v = e.target.value.slice(0, 200); setP(prev => ({ ...prev, justif: { ...(prev.justif || {}), [cl]: { ...((prev.justif || {})[cl] || {}), [k.id]: v } } })); }}
+                              placeholder={"Justificación * — los registros dan " + (auto[cl] || {})[k.id] + " y se capturó " + ((p.capturas || {})[cl] || {})[k.id]}
+                              style={{marginTop:6, width:"100%", boxSizing:"border-box", background:"#2a1f0e", border:"1px solid "+C2.accent, borderRadius:6, color:C2.text, padding:"7px 9px", fontSize:12.5, fontFamily:"inherit"}}/>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -8080,7 +8246,7 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
           return (
             <div key={cl} style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"8px 0", borderTop:"1px solid "+C2.border}}>
               <span style={{fontSize:13, color:C2.text, fontWeight:600}}>{per.nombre}</span>
-              <button disabled={!listo} onClick={()=>onImprimir(buildReciboBonoHtml(per.def, (p.capturas||{})[cl]||{}, {bonoMax:bm}, p.periodo, cerrado ? (p.calcSnapshot||{})[cl] : null), "Recibo bono "+per.nombre)}
+              <button disabled={!listo} onClick={()=>onImprimir(buildReciboBonoHtml(per.def, capsConAuto(per.def, (p.capturas||{})[cl]||{}, auto[cl]), {bonoMax:bm}, p.periodo, cerrado ? (p.calcSnapshot||{})[cl] : null), "Recibo bono "+per.nombre)}
                 style={{border:"none", borderRadius:8, cursor:listo?"pointer":"not-allowed", background:listo?"#5c8fe0":C2.surface, color:listo?"#fff":C2.muted, padding:"8px 16px", fontSize:12, fontWeight:800, fontFamily:"inherit"}}>🖨️ Imprimir</button>
             </div>
           );
@@ -8102,6 +8268,302 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
   );
 }
 
+
+// ── Módulo: Incidencias de personal (registro con evidencia + checklist semanal + evaluación) ──
+function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onGuardar, onAnular }){
+  const registros = data ? data.items : null;
+  const [tab, setTab] = useState("inc");                      // inc | chk | eval
+  const [mes, setMes] = useState(hoyISO().slice(0,7));
+  const [filtroPer, setFiltroPer] = useState("todas");
+  const [verAnuladas, setVerAnuladas] = useState(false);
+  const [nueva, setNueva] = useState(null);                   // formulario de incidencia
+  const [guardando, setGuardando] = useState(false);
+  const [semana, setSemana] = useState(() => { const l = lunesDe(hoyISO()); const lm = lunesDelMes(hoyISO().slice(0,7)); return lm.includes(l) ? l : (lm[lm.length - 1] || l); });
+  const [chkDraft, setChkDraft] = useState({});               // { cl: {items, na, nota, foto} }
+  const [evDraft, setEvDraft] = useState(null);
+
+  const nombreKr = BONOS_DEF.krisia.nombre, nombreIs = BONOS_DEF.isidra.nombre;
+  const personasInc = [...choferes.map(c => ({ cl:c.id, nombre:c.nombre, tipo:"chofer" })), { cl:"isidra", nombre:nombreIs, tipo:"isidra" }];
+  const personasChk = esAdmin ? [...personasInc, { cl:"krisia", nombre:nombreKr, tipo:"krisia" }] : personasInc;
+  const nombreDe = (cl) => (personasChk.find(x => x.cl === cl) || {}).nombre || cl;
+  const quien = () => ({ registradoPor: usuario?.email || "", registradoPorNombre: usuario?.displayName || usuario?.email || "Usuario", registradoEl: new Date().toISOString() });
+  const lunesMes = lunesDelMes(mes);
+  const auto = registros ? autoRegistrosKpi(mes, registros, choferes) : {};
+  const delMes = (registros || []).filter(r => mesRegistroKpi(r) === mes);
+
+  const inp = { width:"100%", boxSizing:"border-box", background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, padding:"10px 12px", fontSize:13.5, fontFamily:"inherit", outline:"none" };
+  const lbl = (t) => <div style={{fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:1, margin:"10px 0 5px"}}>{t}</div>;
+  const tabBtn = (id, t) => (
+    <button onClick={() => setTab(id)} style={{border:"1px solid "+(tab===id?C.accent:C.border), background: tab===id?C.accent+"22":"transparent", color: tab===id?C.accent:C.muted, borderRadius:9, padding:"9px 14px", fontSize:13, fontWeight:800, cursor:"pointer", fontFamily:"inherit"}}>{t}</button>
+  );
+
+  // ── Guardar incidencia ──
+  const guardarIncidencia = async () => {
+    const n = nueva; const per = personasInc.find(x => x.cl === n.persona);
+    const t = INC_TIPOS.find(x => x.id === n.tipo);
+    if (!per) { alert("Elige a la persona."); return; }
+    if (!t) { alert("Elige el tipo de incidencia."); return; }
+    if (!n.fecha) { alert("Indica la fecha."); return; }
+    if (!String(n.descripcion || "").trim()) { alert("Describe qué pasó."); return; }
+    if (t.fotoObl && !n.archivo) { alert("El daño al vehículo requiere FOTO de evidencia."); return; }
+    setGuardando(true);
+    try {
+      let foto = null;
+      if (n.archivo) foto = await subirEvidencia(n.archivo, n.fecha.slice(0,7), usuario);
+      const id = "inc_" + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+      await onGuardar({ id, clase:"incidencia", persona: per.cl, personaNombre: per.nombre, tipo: t.id, tipoLabel: t.label,
+        kpi: t.kpi[per.tipo] || "", fecha: n.fecha, descripcion: String(n.descripcion).trim().slice(0,500),
+        relacion: String(n.relacion || "").trim().slice(0,120), foto, anulada:false, ...quien() });
+      setNueva(null);
+    } catch (e) {
+      alert("No se pudo guardar: " + ((e && (e.code || e.message)) || e) + "\n\nSi menciona permisos, faltan las reglas de Firestore o Storage para Incidencias de personal.");
+    }
+    setGuardando(false);
+  };
+  const anular = async (r) => {
+    const motivo = window.prompt("¿Por qué se anula este registro? (queda guardado con tu nombre)");
+    if (motivo == null) return;
+    if (!motivo.trim()) { alert("El motivo es obligatorio."); return; }
+    try { await onAnular(r.id, motivo.trim()); } catch (e) { alert("No se pudo anular: " + (e.message || e)); }
+  };
+
+  // ── Checklist semanal ──
+  const chkDe = (cl, lunes) => (registros || []).find(r => r.clase === "checklist" && r.persona === cl && r.fecha === lunes && !r.anulada);
+  const draftDe = (cl) => {
+    if (chkDraft[cl]) return chkDraft[cl];
+    const r = chkDe(cl, semana);
+    return r ? { items: { ...(r.items || {}) }, na: r.estado === "na", nota: r.nota || "", archivo: null, foto: r.foto || null }
+             : { items: {}, na: false, nota: "", archivo: null, foto: null };
+  };
+  const setDraft = (cl, patch) => setChkDraft(d => ({ ...d, [cl]: { ...draftDe(cl), ...patch } }));
+  const guardarChk = async (per) => {
+    const d = draftDe(per.cl);
+    const completo = CHK_ITEMS.every(it => d.items[it.id] === true || d.items[it.id] === false);
+    if (!d.na && !completo) { alert("Marca cada punto como ✓ cumple o ✗ no cumple (o marca la semana como No aplica)."); return; }
+    if (d.na && !String(d.nota || "").trim()) { alert("Indica por qué no aplica esta semana (vacaciones, falta, no hizo almacén…)."); return; }
+    setGuardando(true);
+    try {
+      let foto = d.foto;
+      if (d.archivo) foto = await subirEvidencia(d.archivo, semana.slice(0,7), usuario);
+      const estado = d.na ? "na" : (CHK_ITEMS.every(it => d.items[it.id] === true) ? "cumple" : "no_cumple");
+      const prev = chkDe(per.cl, semana);
+      const id = "chk_" + per.cl + "_" + semana;
+      const q = quien();
+      const rec = { id, clase:"checklist", persona: per.cl, personaNombre: per.nombre, fecha: semana, items: d.na ? {} : d.items, estado,
+        nota: String(d.nota || "").trim().slice(0,300), foto: foto || null, anulada:false,
+        historial: [...((prev && prev.historial) || []), { estado, por: q.registradoPor, porNombre: q.registradoPorNombre, fecha: q.registradoEl }],
+        ...(prev ? { registradoPor: prev.registradoPor, registradoPorNombre: prev.registradoPorNombre, registradoEl: prev.registradoEl,
+                     actualizadoPor: q.registradoPor, actualizadoPorNombre: q.registradoPorNombre, actualizadoEl: q.registradoEl } : q) };
+      await onGuardar(rec);
+      setChkDraft(x => { const y = { ...x }; delete y[per.cl]; return y; });
+    } catch (e) { alert("No se pudo guardar: " + ((e && (e.code || e.message)) || e)); }
+    setGuardando(false);
+  };
+
+  // ── Evaluación mensual de Krisia (k5) ──
+  const evActual = (registros || []).find(r => r.clase === "evaluacion" && r.persona === "krisia" && r.kpi === "k5" && r.fecha === mes + "-01" && !r.anulada);
+  const ev = evDraft || (evActual ? { a: !!evActual.a, b: !!evActual.b, nota: evActual.nota || "" } : { a: null, b: null, nota: "" });
+  const guardarEv = async () => {
+    if (ev.a == null || ev.b == null) { alert("Responde los dos criterios."); return; }
+    setGuardando(true);
+    try {
+      const q = quien();
+      await onGuardar({ id: "eval_krisia_k5_" + mes, clase:"evaluacion", persona:"krisia", personaNombre:nombreKr, kpi:"k5", fecha: mes + "-01",
+        a: ev.a, b: ev.b, nota: String(ev.nota || "").trim().slice(0,300), anulada:false,
+        historial: [...((evActual && evActual.historial) || []), { a: ev.a, b: ev.b, por: q.registradoPor, porNombre: q.registradoPorNombre, fecha: q.registradoEl }],
+        ...(evActual ? { registradoPor: evActual.registradoPor, registradoPorNombre: evActual.registradoPorNombre, registradoEl: evActual.registradoEl,
+                         actualizadoPor: q.registradoPor, actualizadoPorNombre: q.registradoPorNombre, actualizadoEl: q.registradoEl } : q) });
+      setEvDraft(null);
+    } catch (e) { alert("No se pudo guardar: " + ((e && (e.code || e.message)) || e)); }
+    setGuardando(false);
+  };
+
+  const fmtF = (iso) => String(iso || "").split("-").reverse().join("/");
+  const sel = (on, col) => ({ border:"1px solid "+(on?col:C.border), background: on?col+"22":"transparent", color: on?col:C.muted, borderRadius:7, padding:"6px 10px", fontSize:12, fontWeight:800, cursor:"pointer", fontFamily:"inherit" });
+
+  // ── Resumen del mes (lo que pasa a Bonos) ──
+  const Resumen = () => {
+    const filas = [];
+    choferes.forEach(c => { const a = auto[c.id] || {}; filas.push({ n:c.nombre, v:[["Vehículo/carga (a3)",a.a3],["Quejas (a5)",a.a5],["Recepción (a6)",a.a6],["Revisión (a7)",a.a7],["Checklist (a8)",a.a8]] }); });
+    const i = auto.isidra || {}; filas.push({ n:nombreIs, v:[["Recepción (i1)",i.i1],["Revisión (i2)",i.i2],["Checklist (i3)",i.i3]] });
+    if (esAdmin) { const k = auto.krisia || {}; filas.push({ n:nombreKr, v:[["Checklist (k4)",k.k4],["Gestión de equipo (k5)",k.k5]] }); }
+    return (
+      <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"12px 14px", marginBottom:14}}>
+        <div style={{fontSize:13, fontWeight:800, color:C.text, marginBottom:6}}>📊 Lo que pasa a Bonos en {nombreMesAnio(mes)}</div>
+        {mes < REG_KPI_DESDE && <div style={{fontSize:12, color:C.accent, marginBottom:6}}>Meses anteriores a diciembre 2026 siguen con captura manual en Bonos.</div>}
+        {filas.map(f => (
+          <div key={f.n} style={{display:"flex", gap:8, flexWrap:"wrap", alignItems:"center", padding:"5px 0", borderTop:"1px solid "+C.border, fontSize:12}}>
+            <b style={{color:C.text, minWidth:90}}>{f.n}</b>
+            {f.v.map(([t, v]) => <span key={t} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:6, padding:"2px 8px", color:C.muted}}>{t}: <b style={{color:C.text}}>{v === "" || v == null ? "—" : v}</b></span>)}
+          </div>
+        ))}
+        <div style={{fontSize:11, color:C.muted, marginTop:6}}>Choferes: "NA" en almacén = no hizo almacén ese mes. a3 y a5 pasan a "NA" si no tuvo rutas. "—" = sin registros (queda a captura manual).</div>
+      </div>
+    );
+  };
+
+  if (error) return <div style={{maxWidth:900, margin:"0 auto", color:C.danger, padding:20}}>No se pudieron cargar los registros: {error}. Revisa que las reglas de Firestore incluyan la colección <b>registrosKpi</b>.</div>;
+
+  return (
+    <div style={{maxWidth:900, margin:"0 auto", padding:"0 4px"}}>
+      <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14, flexWrap:"wrap", gap:10}}>
+        <div>
+          <div style={{fontSize:22, fontWeight:800, color:C.text}}>🧾 Incidencias de personal</div>
+          <div style={{fontSize:12, color:C.muted}}>Sustento de los KPIs de bonos. Nada se borra: un registro equivocado se anula con motivo.</div>
+        </div>
+        <input type="month" value={mes} onChange={e => { setMes(e.target.value); setEvDraft(null); const l = lunesDelMes(e.target.value); if (l.length && !l.includes(semana)) setSemana(l[0]); }}
+          style={{background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, padding:"8px 10px", fontSize:13, fontFamily:"inherit"}}/>
+      </div>
+      <div style={{display:"flex", gap:8, flexWrap:"wrap", marginBottom:14}}>
+        {tabBtn("inc", "⚠️ Incidencias")}
+        {tabBtn("chk", "✅ Checklist semanal")}
+        {esAdmin && tabBtn("eval", "👥 Gestión de equipo (" + nombreKr + ")")}
+      </div>
+      {!registros ? <div style={{color:C.muted, padding:20}}>Cargando registros…</div> : <Resumen/>}
+
+      {/* ── INCIDENCIAS ── */}
+      {registros && tab === "inc" && (
+        <>
+          {!nueva ? (
+            <Btn onClick={() => setNueva({ persona: (personasInc[0] || {}).cl || "", tipo:"", fecha: hoyISO(), descripcion:"", relacion:"", archivo:null })} style={{marginBottom:14}}>+ Registrar incidencia</Btn>
+          ) : (() => {
+            const per = personasInc.find(x => x.cl === nueva.persona);
+            const tipos = INC_TIPOS.filter(t => per && t.para.includes(per.tipo));
+            const t = INC_TIPOS.find(x => x.id === nueva.tipo);
+            return (
+              <div style={{background:C.card, border:"1px solid "+C.accent, borderRadius:12, padding:"14px 16px", marginBottom:14}}>
+                <div style={{fontSize:15, fontWeight:800, color:C.text}}>Nueva incidencia</div>
+                {lbl("Persona *")}
+                <select value={nueva.persona} onChange={e => setNueva(n => ({ ...n, persona: e.target.value, tipo:"" }))} style={inp}>
+                  {personasInc.map(x => <option key={x.cl} value={x.cl}>{x.nombre}{x.tipo === "chofer" ? " (chofer)" : ""}</option>)}
+                </select>
+                {lbl("Tipo *")}
+                <select value={nueva.tipo} onChange={e => setNueva(n => ({ ...n, tipo: e.target.value }))} style={inp}>
+                  <option value="">— Elige —</option>
+                  {tipos.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+                </select>
+                {lbl("Fecha en que ocurrió *")}
+                <input type="date" value={nueva.fecha} max={hoyISO()} onChange={e => setNueva(n => ({ ...n, fecha: e.target.value }))} style={inp}/>
+                {lbl("¿Qué pasó? *")}
+                <textarea value={nueva.descripcion} onChange={e => setNueva(n => ({ ...n, descripcion: e.target.value }))} rows={3} placeholder="Describe el hecho: qué, dónde, cómo se detectó" style={{...inp, resize:"vertical"}}/>
+                {lbl("Relacionado con (opcional)")}
+                <input value={nueva.relacion} onChange={e => setNueva(n => ({ ...n, relacion: e.target.value }))} placeholder="Orden #, ruta, cliente, proveedor…" style={inp}/>
+                {lbl("Foto de evidencia" + (t && t.fotoObl ? " * (obligatoria)" : " (opcional)"))}
+                <label style={{display:"inline-block", border:"1px solid "+(nueva.archivo ? C.success : (t && t.fotoObl ? C.danger : C.border)), color: nueva.archivo ? C.success : C.text, borderRadius:8, padding:"9px 14px", fontSize:13, fontWeight:700, cursor:"pointer"}}>
+                  {nueva.archivo ? "✓ " + nueva.archivo.name : "📷 Tomar o elegir foto"}
+                  <input type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={e => { const f = e.target.files && e.target.files[0]; e.target.value = ""; if (f) setNueva(n => ({ ...n, archivo: f })); }}/>
+                </label>
+                <div style={{display:"flex", gap:8, marginTop:14}}>
+                  <Btn onClick={guardarIncidencia} disabled={guardando}>{guardando ? "Guardando…" : "Guardar"}</Btn>
+                  <Btn variant="ghost" onClick={() => setNueva(null)}>Cancelar</Btn>
+                </div>
+              </div>
+            );
+          })()}
+          <div style={{display:"flex", gap:8, alignItems:"center", flexWrap:"wrap", marginBottom:8}}>
+            <select value={filtroPer} onChange={e => setFiltroPer(e.target.value)} style={{...inp, width:"auto"}}>
+              <option value="todas">Todas las personas</option>
+              {personasInc.map(x => <option key={x.cl} value={x.cl}>{x.nombre}</option>)}
+            </select>
+            <label style={{fontSize:12, color:C.muted, display:"flex", alignItems:"center", gap:6}}><input type="checkbox" checked={verAnuladas} onChange={e => setVerAnuladas(e.target.checked)}/> Ver anuladas</label>
+          </div>
+          {(() => {
+            const lista = delMes.filter(r => r.clase === "incidencia" && (filtroPer === "todas" || r.persona === filtroPer) && (verAnuladas || !r.anulada))
+                                .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || String(b.registradoEl).localeCompare(String(a.registradoEl)));
+            if (!lista.length) return <div style={{color:C.muted, fontSize:13, padding:"14px 0"}}>Sin incidencias en {nombreMesAnio(mes)}.</div>;
+            return lista.map(r => (
+              <div key={r.id} style={{background:C.card, border:"1px solid "+(r.anulada ? C.border : C.danger+"55"), borderRadius:10, padding:"10px 14px", marginBottom:8, opacity: r.anulada ? 0.55 : 1}}>
+                <div style={{display:"flex", justifyContent:"space-between", gap:10, flexWrap:"wrap"}}>
+                  <div style={{fontSize:13.5, fontWeight:800, color:C.text}}>{r.tipoLabel} · {r.personaNombre || nombreDe(r.persona)}</div>
+                  <div style={{fontSize:12, color:C.muted}}>{fmtF(r.fecha)} · KPI {r.kpi}</div>
+                </div>
+                <div style={{fontSize:13, color:C.text, marginTop:4, whiteSpace:"pre-wrap"}}>{r.descripcion}</div>
+                {r.relacion && <div style={{fontSize:12, color:C.muted, marginTop:2}}>Relacionado: {r.relacion}</div>}
+                <div style={{display:"flex", gap:10, alignItems:"center", flexWrap:"wrap", marginTop:6, fontSize:11.5, color:C.muted}}>
+                  {r.foto && r.foto.url && <a href={r.foto.url} target="_blank" rel="noreferrer"><img src={r.foto.url} alt="evidencia" style={{width:56, height:56, objectFit:"cover", borderRadius:6, border:"1px solid "+C.border}}/></a>}
+                  <span>Registró {r.registradoPorNombre || r.registradoPor} · {r.registradoEl ? new Date(r.registradoEl).toLocaleString("es-MX") : ""}</span>
+                  {r.anulada
+                    ? <span style={{color:C.accent}}>ANULADA por {r.anuladaPorNombre || r.anuladaPor}: {r.motivoAnulacion}</span>
+                    : <button onClick={() => anular(r)} style={{marginLeft:"auto", border:"1px solid "+C.border, background:"transparent", color:C.muted, borderRadius:6, padding:"4px 10px", fontSize:11.5, cursor:"pointer", fontFamily:"inherit"}}>Anular</button>}
+                </div>
+              </div>
+            ));
+          })()}
+        </>
+      )}
+
+      {/* ── CHECKLIST SEMANAL ── */}
+      {registros && tab === "chk" && (
+        <>
+          <div style={{display:"flex", gap:8, alignItems:"center", flexWrap:"wrap", marginBottom:10}}>
+            <select value={semana} onChange={e => { setSemana(e.target.value); setChkDraft({}); }} style={{...inp, width:"auto"}}>
+              {lunesMes.map(l => <option key={l} value={l}>{fmtSemana(l)}</option>)}
+            </select>
+            <span style={{fontSize:12, color:C.muted}}>Puntos: ubicaciones, etiquetado, limpieza y PEPS. La semana cumple solo si los 4 cumplen.</span>
+          </div>
+          {personasChk.map(per => {
+            const d = draftDe(per.cl); const r = chkDe(per.cl, semana);
+            const estadoTxt = r ? (r.estado === "cumple" ? "✓ Cumple" : r.estado === "na" ? "No aplica" : "✗ No cumple") : "Sin registrar";
+            const col = r ? (r.estado === "cumple" ? C.success : r.estado === "na" ? C.muted : C.danger) : C.accent;
+            const cumplidas = delMes.filter(x => x.clase === "checklist" && x.persona === per.cl && !x.anulada && x.estado === "cumple").length;
+            return (
+              <div key={per.cl} style={{background:C.card, border:"1px solid "+C.border, borderLeft:"4px solid "+col, borderRadius:10, padding:"12px 14px", marginBottom:10}}>
+                <div style={{display:"flex", justifyContent:"space-between", gap:8, flexWrap:"wrap", alignItems:"center"}}>
+                  <div style={{fontSize:14, fontWeight:800, color:C.text}}>{per.nombre} <span style={{fontSize:11.5, color:C.muted, fontWeight:500}}>{per.tipo === "chofer" ? "· chofer (solo semanas con almacén)" : ""}</span></div>
+                  <div style={{fontSize:12, color:col, fontWeight:800}}>{estadoTxt} <span style={{color:C.muted, fontWeight:500}}>· {cumplidas} de {lunesMes.length} semanas cumplidas en el mes</span></div>
+                </div>
+                <label style={{display:"flex", alignItems:"center", gap:6, fontSize:12.5, color:C.muted, marginTop:8}}>
+                  <input type="checkbox" checked={!!d.na} onChange={e => setDraft(per.cl, { na: e.target.checked })}/> No aplica esta semana (vacaciones, falta, {per.tipo === "chofer" ? "no hizo almacén" : "otro"})
+                </label>
+                {!d.na && CHK_ITEMS.map(it => (
+                  <div key={it.id} style={{display:"flex", alignItems:"center", gap:8, padding:"5px 0", flexWrap:"wrap"}}>
+                    <div style={{flex:"1 1 200px", fontSize:13, color:C.text}}>{it.label}</div>
+                    <button onClick={() => setDraft(per.cl, { items: { ...d.items, [it.id]: true } })} style={sel(d.items[it.id] === true, C.success)}>✓ Cumple</button>
+                    <button onClick={() => setDraft(per.cl, { items: { ...d.items, [it.id]: false } })} style={sel(d.items[it.id] === false, C.danger)}>✗ No cumple</button>
+                  </div>
+                ))}
+                <input value={d.nota} onChange={e => setDraft(per.cl, { nota: e.target.value })} placeholder={d.na ? "Motivo por el que no aplica *" : "Observaciones (opcional)"} style={{...inp, marginTop:6}}/>
+                <div style={{display:"flex", gap:8, alignItems:"center", flexWrap:"wrap", marginTop:8}}>
+                  <label style={{border:"1px solid "+C.border, color: d.archivo ? C.success : C.muted, borderRadius:8, padding:"7px 12px", fontSize:12, fontWeight:700, cursor:"pointer"}}>
+                    {d.archivo ? "✓ " + d.archivo.name : d.foto ? "↻ Cambiar foto" : "📷 Foto (opcional)"}
+                    <input type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={e => { const f = e.target.files && e.target.files[0]; e.target.value = ""; if (f) setDraft(per.cl, { archivo: f }); }}/>
+                  </label>
+                  {d.foto && d.foto.url && !d.archivo && <a href={d.foto.url} target="_blank" rel="noreferrer" style={{fontSize:12, color:C.info}}>ver foto</a>}
+                  <Btn size="sm" onClick={() => guardarChk(per)} disabled={guardando}>{r ? "Actualizar" : "Guardar"}</Btn>
+                  {r && <span style={{fontSize:11, color:C.muted}}>{r.actualizadoPorNombre ? "Actualizó " + r.actualizadoPorNombre + " · " + new Date(r.actualizadoEl).toLocaleString("es-MX") : "Registró " + (r.registradoPorNombre || r.registradoPor) + " · " + new Date(r.registradoEl).toLocaleString("es-MX")}</span>}
+                </div>
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      {/* ── EVALUACIÓN MENSUAL DE KRISIA (k5) — solo administración ── */}
+      {registros && tab === "eval" && esAdmin && (
+        <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"14px 16px"}}>
+          <div style={{fontSize:15, fontWeight:800, color:C.text}}>Gestión de equipo · {nombreKr} · {nombreMesAnio(mes)}</div>
+          <div style={{fontSize:12, color:C.muted, marginBottom:8}}>KPI k5 del bono. Cada criterio cumplido vale la mitad del rubro.</div>
+          {[["a", "A) Autonomía operativa del equipo", "El equipo completó checklists y tareas rutinarias sin intervención directa de gerencia."],
+            ["b", "B) Cero incidencias disciplinarias", "Ningún integrante del equipo tuvo falta, conflicto o incidencia que requiriera intervención formal."]].map(([k, t, d]) => (
+            <div key={k} style={{padding:"8px 0", borderTop:"1px solid "+C.border}}>
+              <div style={{fontSize:13.5, color:C.text, fontWeight:700}}>{t}</div>
+              <div style={{fontSize:12, color:C.muted, marginBottom:6}}>{d}</div>
+              <div style={{display:"flex", gap:8}}>
+                <button onClick={() => setEvDraft({ ...ev, [k]: true })} style={sel(ev[k] === true, C.success)}>✓ Sí</button>
+                <button onClick={() => setEvDraft({ ...ev, [k]: false })} style={sel(ev[k] === false, C.danger)}>✗ No</button>
+              </div>
+            </div>
+          ))}
+          <input value={ev.nota} onChange={e => setEvDraft({ ...ev, nota: e.target.value })} placeholder="Comentario / sustento (recomendado si algún criterio es No)" style={{...inp, marginTop:8}}/>
+          <div style={{display:"flex", gap:10, alignItems:"center", marginTop:10, flexWrap:"wrap"}}>
+            <Btn onClick={guardarEv} disabled={guardando}>{evActual ? "Actualizar evaluación" : "Guardar evaluación"}</Btn>
+            {evActual && <span style={{fontSize:11.5, color:C.muted}}>{evActual.actualizadoPorNombre ? "Actualizó " + evActual.actualizadoPorNombre + " · " + new Date(evActual.actualizadoEl).toLocaleString("es-MX") : "Registró " + (evActual.registradoPorNombre || evActual.registradoPor)}</span>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 class ErrorBoundary extends Component {
   constructor(props){ super(props); this.state = { error: null }; }
@@ -10570,6 +11032,28 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     } catch (e) { alert("Error al anular: " + e.message); }
   };
 
+  // ── Incidencias de personal (registrosKpi) ──
+  // Solo se escucha mientras está abierto Incidencias o Bonos, y solo los últimos ~4 meses.
+  const [registrosKpi, setRegistrosKpi] = useState(null);   // { desde, items } | null
+  const [registrosKpiErr, setRegistrosKpiErr] = useState("");
+  useEffect(() => {
+    if (!usuario?.email || !(rol === "admin" || rol === "seguimiento")) return;
+    if (!(vista === "incidencias" || vista === "bonos")) return;
+    const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 4);
+    const desde = isoDeFecha(d);
+    const unsub = onSnapshot(query(collection(db, "registrosKpi"), where("fecha", ">=", desde)),
+      snap => { setRegistrosKpi({ desde, items: snap.docs.map(x => ({ ...x.data(), id: x.id })) }); setRegistrosKpiErr(""); },
+      err => { setRegistrosKpi(null); setRegistrosKpiErr((err && (err.code || err.message)) || "error"); });
+    return unsub;
+  }, [usuario, rol, vista]);
+  const guardarRegistroKpi = async (rec) => {
+    await setDoc(doc(db, "registrosKpi", rec.id), rec, { merge: true });
+  };
+  const anularRegistroKpi = async (id, motivo) => {
+    await updateDoc(doc(db, "registrosKpi", id), { anulada: true, motivoAnulacion: motivo, anuladaPor: usuario.email,
+      anuladaPorNombre: usuario.displayName || usuario.email, anuladaEl: new Date().toISOString() });
+  };
+
   // ── Bonos mensuales ──
   useEffect(() => {
     if (!usuario?.email) return;
@@ -11659,6 +12143,22 @@ const cancelar = async (id) => {
             </ModTile>
             )}
 
+            {puedeEditarSeguimiento && (
+            <ModTile order={ordHome("incidencias")} reordenando={reordm} dnd={dndFor("incidencias")} onClick={() => setVista("incidencias")} label="Incidencias de personal"
+              stat={<span style={{color:C.muted}}>Sustento de bonos</span>}>
+              <svg width="72" height="72" viewBox="0 0 88 88" style={{display:"block"}}>
+                <defs><linearGradient id="gInc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#fb7185"/><stop offset="1" stopColor="#be123c"/></linearGradient></defs>
+                <rect x="0" y="0" width="88" height="88" rx="20" fill="url(#gInc)"/>
+                <circle cx="44" cy="44" r="31" fill="#ffffff" fillOpacity="0.14"/>
+                <g stroke="#fff" strokeWidth="3.4" fill="none" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="27" y="22" width="34" height="44" rx="5"/>
+                  <path d="M36 22 v-3 h16 v3"/>
+                  <path d="M34 38 h20 M34 47 h20 M34 56 h12"/>
+                </g>
+              </svg>
+            </ModTile>
+            )}
+
             {(rol === "admin" || rol === "ventas") && (
             <ModTile order={ordHome("clasificacion")} reordenando={reordm} dnd={dndFor("clasificacion")} onClick={() => setVista("clasificacion")} label="Clasificación"
               stat={<span style={{color:C.muted}}>Clientes A / B / C</span>}>
@@ -11893,6 +12393,18 @@ const cancelar = async (id) => {
         />
       )}
 
+      {vista === "incidencias" && puedeEditarSeguimiento && (
+        <IncidenciasPersonal
+          data={registrosKpi}
+          error={registrosKpiErr}
+          choferes={choferes}
+          esAdmin={rol === "admin"}
+          usuario={usuario}
+          onGuardar={guardarRegistroKpi}
+          onAnular={anularRegistroKpi}
+        />
+      )}
+
       {vista === "arreglos" && puedeEditarSeguimiento && (
         <Arreglos
           arreglos={arreglos}
@@ -11976,6 +12488,7 @@ const cancelar = async (id) => {
           onGuardarSalarios={guardarSalariosBonos}
           kpiCfg={kpiCfg || {}}
           onGuardarKpiCfg={guardarBonosKpis}
+          registrosKpi={registrosKpi}
         />
       )}
 

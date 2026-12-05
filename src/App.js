@@ -4856,7 +4856,7 @@ function ParamsBordado({ P, onGuardar, abierto, setAbierto }){
 }
 
 // ── Ficha de módulo estilo Odoo (ícono + badge + etiqueta + mini-dato) ──────
-const HOME_TILES_ORDEN_DEF = ["lista","calendario","dashboard","kanban","carga","rutas","remisiones","arreglos","proveedores","caja","paqueteria","pagos","cotizador","bonos","incidencias","clasificacion","checador","cfgsemaforo","usuarios","abrir-checador"];
+const HOME_TILES_ORDEN_DEF = ["lista","calendario","dashboard","kanban","carga","rutas","remisiones","arreglos","proveedores","caja","paqueteria","pagos","cotizador","bonos","incidencias","vacaciones","clasificacion","checador","cfgsemaforo","usuarios","abrir-checador"];
 function ModTile({ onClick, children, label, stat, badge, badgeColor, order, reordenando, dnd }) {
   const mob = typeof window !== "undefined" && window.innerWidth < 600;
   return (
@@ -9135,6 +9135,458 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
   );
 }
 
+// ══════════════════════════════════════════════════════════════════════════
+// VACACIONES (LFT arts. 76–81) — saldo por antigüedad, solicitud con carta firmada
+// por el trabajador y el supervisor que autoriza. Colección `vacaciones`. Nada se borra.
+// ══════════════════════════════════════════════════════════════════════════
+const RAZON_SOCIAL = "OCEJO NOVOA CONSTRUCCIONES, S.A. de C.V.";
+// Días de vacaciones por años de servicio cumplidos (art. 76 LFT, reforma 2023).
+function diasVacLey(anios){
+  const n = Math.floor(Number(anios) || 0);
+  if (n < 1) return 0;
+  if (n <= 5) return 10 + 2 * n;                 // 12, 14, 16, 18, 20
+  return 22 + 2 * Math.floor((n - 6) / 5);       // 6–10: 22 · 11–15: 24 · 16–20: 26 …
+}
+function isoD(d){ return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
+function dLocal(iso){ return new Date(String(iso).slice(0,10) + "T12:00:00"); }
+function fmtFechaLarga(iso){
+  if (!iso) return "—";
+  const d = dLocal(iso);
+  return d.getDate() + " de " + MESES_NOMBRE[d.getMonth()].toLowerCase() + " de " + d.getFullYear();
+}
+// Días de descanso obligatorio (art. 74 LFT) de un año.
+function feriadosMX(y){
+  const nLunes = (mes, n) => { const d = new Date(y, mes, 1, 12); while (d.getDay() !== 1) d.setDate(d.getDate() + 1); d.setDate(d.getDate() + 7 * (n - 1)); return isoD(d); };
+  const f = [y + "-01-01", nLunes(1, 1), nLunes(2, 3), y + "-05-01", y + "-09-16", nLunes(10, 3), y + "-12-25"];
+  if ((y - 2024) % 6 === 0 && y >= 2024) f.push(y + "-10-01");   // transmisión del Poder Ejecutivo
+  return f;
+}
+// Se trabaja de lunes a viernes: sábado, domingo y días de descanso obligatorio no se descuentan.
+function esDiaHabilVac(iso){
+  const d = dLocal(iso); const dw = d.getDay();
+  if (dw === 0 || dw === 6) return false;
+  return !feriadosMX(d.getFullYear()).includes(isoD(d));
+}
+function diasHabilesEntre(ini, fin){
+  if (!ini || !fin || fin < ini) return 0;
+  let n = 0; const d = dLocal(ini); const end = dLocal(fin);
+  while (d <= end) { if (esDiaHabilVac(isoD(d))) n++; d.setDate(d.getDate() + 1); }
+  return n;
+}
+function siguienteHabil(iso){ const d = dLocal(iso); do { d.setDate(d.getDate() + 1); } while (!esDiaHabilVac(isoD(d))); return isoD(d); }
+// Años de servicio cumplidos a una fecha.
+function aniosServicio(ingreso, refIso){
+  if (!ingreso) return 0;
+  const a = dLocal(ingreso), r = dLocal(refIso || isoD(new Date()));
+  let n = r.getFullYear() - a.getFullYear();
+  if (r.getMonth() < a.getMonth() || (r.getMonth() === a.getMonth() && r.getDate() < a.getDate())) n--;
+  return Math.max(0, n);
+}
+function aniversario(ingreso, n){ const a = dLocal(ingreso); a.setFullYear(a.getFullYear() + n); return isoD(a); }
+// Una solicitud consume días mientras no esté rechazada ni cancelada.
+function vacCuenta(s){ return s && s.estado !== "rechazada" && s.estado !== "cancelada"; }
+function vacEstado(s){
+  if (!s) return "";
+  if (s.estado === "autorizada" && s.fin && s.fin < isoD(new Date())) return "disfrutada";
+  return s.estado;
+}
+const VAC_ESTADO_LBL = { solicitada:"Pendiente de autorizar", autorizada:"Autorizada", disfrutada:"Disfrutada", rechazada:"Rechazada", cancelada:"Cancelada" };
+const VAC_ESTADO_COL = { solicitada:"#e0a53a", autorizada:"#16a34a", disfrutada:"#5c8fe0", rechazada:"#e5484d", cancelada:"#8b90a7" };
+// Saldo de una persona. Los periodos anteriores al arranque del control se capturan como
+// "días pendientes de años anteriores" (arrastre); de ahí en adelante se suman los derechos de
+// cada aniversario y se restan las solicitudes del sistema (desde ese periodo).
+function infoVacaciones(persona, solicitudes, refIso){
+  const ref = refIso || isoD(new Date());
+  if (!persona || !persona.fechaIngreso) return { sinFecha: true };
+  const N = aniosServicio(persona.fechaIngreso, ref);
+  const nIni = Math.max(1, Number(persona.vacInicioPeriodo) || N || 1);
+  let derecho = 0;
+  for (let n = nIni; n <= N; n++) derecho += diasVacLey(n);
+  const arrastre = Number(persona.vacArrastre) || 0;
+  const propias = (solicitudes || []).filter(s => s.personaId === persona.id && vacCuenta(s) && (Number(s.periodo) || 0) >= nIni);
+  const usados = propias.reduce((t, s) => t + (Number(s.dias) || 0), 0);
+  const ultimoAniv = N >= 1 ? aniversario(persona.fechaIngreso, N) : null;
+  const limite = ultimoAniv ? (() => { const d = dLocal(ultimoAniv); d.setMonth(d.getMonth() + 6); return isoD(d); })() : null;
+  return { N, nIni, derechoPeriodo: diasVacLey(N), derecho, arrastre, usados, pendientes: arrastre + derecho - usados,
+           proximoAniv: aniversario(persona.fechaIngreso, N + 1), proximoDerecho: diasVacLey(N + 1), ultimoAniv, limite };
+}
+// Carta de solicitud de vacaciones (HTML imprimible) con las dos firmas.
+function buildCartaVacacionesHtml(s){
+  const e = escHtml;
+  const firma = (f, nombre, rol) => `
+    <div class="firma">
+      <div class="img">${f && f.img ? `<img src="${e(f.img)}">` : ""}</div>
+      <div class="linea"></div>
+      <div class="nom">${e(nombre || "")}</div>
+      <div class="rol">${e(rol)}</div>
+      <div class="cuando">${f && f.fecha ? "Firmó: " + e(new Date(f.fecha).toLocaleString("es-MX")) : "Pendiente de firma"}</div>
+    </div>`;
+  const est = vacEstado(s);
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Solicitud de vacaciones ${e(s.personaNombre || "")}</title>
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:40px 48px;font-size:14px;line-height:1.55}
+    .hdr{border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:22px;display:flex;justify-content:space-between;align-items:flex-end}
+    .rs{font-size:16px;font-weight:bold} .folio{font-size:12px;color:#444;text-align:right}
+    h1{font-size:18px;text-align:center;margin:10px 0 22px;letter-spacing:1px}
+    .lugar{text-align:right;margin-bottom:22px}
+    table{border-collapse:collapse;width:100%;margin:16px 0} td,th{border:1px solid #999;padding:6px 9px;font-size:13px} th{background:#eee;text-align:left;width:52%}
+    .firmas{display:flex;justify-content:space-between;gap:40px;margin-top:56px}
+    .firma{flex:1;text-align:center} .firma .img{height:80px;display:flex;align-items:flex-end;justify-content:center}
+    .firma img{max-height:78px;max-width:240px} .linea{border-top:1px solid #111;margin:4px 10px 6px}
+    .nom{font-weight:bold} .rol,.cuando{font-size:12px;color:#444}
+    .estado{margin-top:26px;font-size:12px;color:#444;border-top:1px dashed #999;padding-top:8px}
+    @media print{body{margin:18mm}}
+  </style></head><body>
+  <div class="hdr"><div class="rs">${e(RAZON_SOCIAL)}</div><div class="folio">Folio: ${e(String(s.id || "").slice(-8).toUpperCase())}</div></div>
+  <div class="lugar">San Luis Potosí, S.L.P., a ${e(fmtFechaLarga(s.fechaSolicitud || s.registradoEl))}</div>
+  <h1>SOLICITUD DE VACACIONES</h1>
+  <p>${e(RAZON_SOCIAL)}<br>P r e s e n t e</p>
+  <p>Por medio de la presente, yo, <b>${e(s.personaNombre)}</b>${s.puesto ? ", con el puesto de <b>" + e(s.puesto) + "</b>" : ""}, con fecha de ingreso el
+  <b>${e(fmtFechaLarga(s.fechaIngreso))}</b>, solicito disfrutar <b>${e(s.dias)} día(s) hábil(es)</b> de vacaciones correspondientes a mi
+  ${e(s.periodo)}° año de servicios, del <b>${e(fmtFechaLarga(s.inicio))}</b> al <b>${e(fmtFechaLarga(s.fin))}</b>, reincorporándome a mis labores el
+  <b>${e(fmtFechaLarga(s.regreso))}</b>.</p>
+  <table>
+    <tr><th>Días de vacaciones que me corresponden en el periodo (art. 76 LFT)</th><td>${e(s.derechoPeriodo)}</td></tr>
+    <tr><th>Días pendientes antes de esta solicitud</th><td>${e(s.saldoAntes)}</td></tr>
+    <tr><th>Días que solicito</th><td>${e(s.dias)}</td></tr>
+    <tr><th>Días pendientes después de esta solicitud</th><td>${e(s.saldoDespues)}</td></tr>
+  </table>
+  <p>La prima vacacional correspondiente se cubrirá conforme al artículo 80 de la Ley Federal del Trabajo.${s.nota ? "<br>Observaciones: " + e(s.nota) : ""}</p>
+  <div class="firmas">
+    ${firma(s.firmaTrabajador, s.personaNombre, "Firma del trabajador que solicita")}
+    ${firma(s.firmaSupervisor, s.supervisorNombre, "Autoriza (supervisor)")}
+  </div>
+  <div class="estado">Estatus: <b>${e(VAC_ESTADO_LBL[est] || est)}</b>${s.estado === "rechazada" ? " · Motivo: " + e(s.motivo || "") : ""}${s.estado === "cancelada" ? " · Motivo de cancelación: " + e(s.motivo || "") : ""}
+  · Registró: ${e(s.registradoPorNombre || s.registradoPor || "")} · ${e(s.registradoEl ? new Date(s.registradoEl).toLocaleString("es-MX") : "")}</div>
+  </body></html>`;
+}
+
+// Firma con el dedo o el mouse. Devuelve un PNG pequeño (dataURL).
+function FirmaPad({ onCambio, alto = 170 }){
+  const ref = useRef(null);
+  const dib = useRef(false), hay = useRef(false), last = useRef(null);
+  useEffect(() => {
+    const cv = ref.current; if (!cv) return;
+    const r = cv.getBoundingClientRect(); const k = window.devicePixelRatio || 1;
+    cv.width = r.width * k; cv.height = alto * k;
+    const ctx = cv.getContext("2d"); ctx.scale(k, k); ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#111";
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, r.width, alto);
+  }, [alto]);
+  const pos = (ev) => { const r = ref.current.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; };
+  const exportar = () => {
+    const cv = ref.current; const out = document.createElement("canvas");
+    const k = Math.min(1, 480 / cv.width); out.width = Math.round(cv.width * k); out.height = Math.round(cv.height * k);
+    out.getContext("2d").drawImage(cv, 0, 0, out.width, out.height);
+    onCambio && onCambio(out.toDataURL("image/png"));
+  };
+  const down = (ev) => { ev.preventDefault(); ref.current.setPointerCapture(ev.pointerId); dib.current = true; last.current = pos(ev); };
+  const move = (ev) => {
+    if (!dib.current) return; ev.preventDefault();
+    const p = pos(ev); const ctx = ref.current.getContext("2d");
+    ctx.beginPath(); ctx.moveTo(last.current.x, last.current.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+    last.current = p; hay.current = true;
+  };
+  const up = () => { if (dib.current && hay.current) exportar(); dib.current = false; };
+  const limpiar = () => {
+    const cv = ref.current; const ctx = cv.getContext("2d"); const r = cv.getBoundingClientRect();
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, r.width, alto); hay.current = false; onCambio && onCambio(null);
+  };
+  return (
+    <div>
+      <canvas ref={ref} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+        style={{width:"100%", height:alto, background:"#fff", borderRadius:10, border:"2px dashed #8b90a7", touchAction:"none", display:"block"}}/>
+      <div style={{display:"flex", justifyContent:"space-between", marginTop:6, fontSize:11.5, color:"#8b90a7"}}>
+        <span>Firma con el dedo dentro del recuadro</span>
+        <button onClick={limpiar} style={{border:"none", background:"transparent", color:"#5c8fe0", fontSize:12, cursor:"pointer", fontFamily:"inherit"}}>Borrar firma</button>
+      </div>
+    </div>
+  );
+}
+
+function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuardar, onSubirCarta, onEnviarKardex }){
+  const [kardex, setKardex] = useState(null);         // { p, para, saludo, enviando }
+  const miEmail = String(usuario?.email || "").toLowerCase();
+  const miNombre = usuario?.displayName || usuario?.email || "Usuario";
+  const [tab, setTab] = useState("sol");
+  const [filtro, setFiltro] = useState("activas");
+  const [nueva, setNueva] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const [firmar, setFirmar] = useState(null);          // { s, quien: "trabajador"|"supervisor", img }
+  const [carta, setCarta] = useState(null);
+  const hoy = isoD(new Date());
+  const activas = personas.filter(p => p.activo !== false && (p.nombre || "").trim());
+  const yo = activas.find(p => (p.email || "").toLowerCase() === miEmail);
+  const visibles = esAdmin ? activas : activas.filter(p => p === yo || (p.supervisorEmail || "").toLowerCase() === miEmail);
+  const sols = (solicitudes || []);
+  const puedeAutorizar = (s) => esAdmin || (s.supervisorEmail || "").toLowerCase() === miEmail;
+  const inp = { width:"100%", boxSizing:"border-box", background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, padding:"10px 12px", fontSize:13.5, fontFamily:"inherit", outline:"none" };
+  const lbl = (t) => <div style={{fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:1, margin:"12px 0 5px"}}>{t}</div>;
+  const btn = (label, col, onClick, dis) => <button disabled={dis} onClick={onClick} style={{border:"none", borderRadius:9, background:col, color:"#fff", padding:"9px 14px", fontSize:13, fontWeight:800, cursor: dis ? "default" : "pointer", fontFamily:"inherit", opacity: dis ? 0.6 : 1}}>{label}</button>;
+  const btnG = (label, onClick) => <button onClick={onClick} style={{border:"1px solid "+C.border, borderRadius:9, background:"transparent", color:C.text, padding:"9px 14px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>{label}</button>;
+  const tabBtn = (id, t) => <button onClick={() => setTab(id)} style={{border:"1px solid "+(tab===id?C.accent:C.border), background: tab===id?C.accent+"22":"transparent", color: tab===id?C.accent:C.muted, borderRadius:9, padding:"9px 14px", fontSize:13, fontWeight:800, cursor:"pointer", fontFamily:"inherit"}}>{t}</button>;
+  const stamp = () => ({ por: miEmail, porNombre: miNombre, fecha: new Date().toISOString() });
+
+  // ── Nueva solicitud ──
+  const abrirNueva = () => {
+    const p0 = yo && visibles.includes(yo) ? yo : visibles[0];
+    setNueva({ personaId: p0 ? p0.id : "", inicio: "", fin: "", dias: 0, diasManual: false, nota: "", firma: null, papel: false });
+  };
+  const setN = (patch) => setNueva(n => {
+    const y = { ...n, ...patch };
+    if (("inicio" in patch || "fin" in patch) && !y.diasManual) y.dias = diasHabilesEntre(y.inicio, y.fin);
+    return y;
+  });
+  const guardarNueva = async () => {
+    const n = nueva; const p = activas.find(x => x.id === n.personaId);
+    if (!p) { alert("Elige a la persona."); return; }
+    if (!p.fechaIngreso) { alert(p.nombre + " no tiene fecha de ingreso. Captúrala en Usuarios y permisos."); return; }
+    if (!p.supervisorEmail) { alert(p.nombre + " no tiene supervisor asignado. Asígnalo en Usuarios y permisos."); return; }
+    if (!n.inicio || !n.fin || n.fin < n.inicio) { alert("Revisa las fechas: el fin no puede ser antes del inicio."); return; }
+    const dias = Number(n.dias) || 0;
+    if (dias <= 0) { alert("El periodo no tiene días hábiles."); return; }
+    if (!n.papel && !n.firma) { alert("Falta la firma del trabajador (o marca que firmará en papel)."); return; }
+    const choca = sols.find(s => s.personaId === p.id && vacCuenta(s) && !(s.fin < n.inicio || s.inicio > n.fin));
+    if (choca) { alert("Se empalma con otra solicitud de " + p.nombre + " (" + choca.inicio + " a " + choca.fin + ")."); return; }
+    const info = infoVacaciones(p, sols, n.inicio);
+    if (info.N < 1 && !window.confirm(p.nombre + " todavía no cumple un año de servicio, así que la ley aún no le da vacaciones. ¿Registrar de todos modos (adelanto)?")) return;
+    if (dias > info.pendientes && !window.confirm("Pide " + dias + " día(s) y solo tiene " + info.pendientes + " pendiente(s). ¿Registrar de todos modos?")) return;
+    const sup = personas.find(x => (x.email || "").toLowerCase() === (p.supervisorEmail || "").toLowerCase());
+    const periodo = Math.max(1, info.N);
+    const id = "vac_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const st = stamp();
+    setGuardando(true);
+    try {
+      await onGuardar({
+        id, personaId: p.id, personaNombre: p.nombre, personaEmail: (p.email || "").toLowerCase(), puesto: p.puesto || "", fechaIngreso: p.fechaIngreso,
+        supervisorEmail: (p.supervisorEmail || "").toLowerCase(), supervisorNombre: sup ? sup.nombre : p.supervisorEmail,
+        inicio: n.inicio, fin: n.fin, regreso: siguienteHabil(n.fin), dias, periodo, derechoPeriodo: diasVacLey(periodo),
+        saldoAntes: info.pendientes, saldoDespues: info.pendientes - dias, nota: String(n.nota || "").trim().slice(0, 300),
+        estado: "solicitada", fechaSolicitud: hoy, firmaPapel: !!n.papel,
+        firmaTrabajador: n.firma ? { img: n.firma, fecha: st.fecha, capturadaPor: st.por, capturadaPorNombre: st.porNombre } : null,
+        firmaSupervisor: null, registradoPor: st.por, registradoPorNombre: st.porNombre, registradoEl: st.fecha,
+        historial: [{ accion: "Solicitada", ...st }],
+      }, null);
+      setNueva(null);
+    } catch (e) { alert("No se pudo guardar: " + ((e && (e.code || e.message)) || e)); }
+    setGuardando(false);
+  };
+
+  // ── Acciones sobre una solicitud ──
+  const actualizar = async (s, patch, accion) => {
+    const st = stamp();
+    try { await onGuardar({ ...s, ...patch, historial: [...(s.historial || []), { accion, ...st }] }, s); }
+    catch (e) { alert("No se pudo guardar: " + ((e && (e.code || e.message)) || e)); }
+  };
+  const confirmarFirma = async () => {
+    const f = firmar; if (!f.img) { alert("Firma dentro del recuadro."); return; }
+    const st = stamp();
+    if (f.quien === "trabajador") {
+      await actualizar(f.s, { firmaTrabajador: { img: f.img, fecha: st.fecha, capturadaPor: st.por, capturadaPorNombre: st.porNombre } }, "Firmó el trabajador");
+    } else {
+      await actualizar(f.s, { estado: "autorizada", firmaSupervisor: { img: f.img, fecha: st.fecha, por: st.por, porNombre: st.porNombre } }, "Autorizada y firmada por " + st.porNombre);
+    }
+    setFirmar(null);
+  };
+  const autorizar = (s) => {
+    if (!s.firmaTrabajador && !s.cartaPapel) { alert("Primero debe firmar el trabajador (o sube la carta firmada en papel)."); return; }
+    if (s.cartaPapel && !s.firmaTrabajador) {
+      if (!window.confirm("La carta firmada en papel ya está subida. ¿Autorizar la solicitud de " + s.personaNombre + "?")) return;
+      const st = stamp();
+      actualizar(s, { estado: "autorizada", firmaSupervisor: { papel: true, fecha: st.fecha, por: st.por, porNombre: st.porNombre } }, "Autorizada (carta firmada en papel) por " + st.porNombre);
+      return;
+    }
+    setFirmar({ s, quien: "supervisor", img: null });
+  };
+  const conMotivo = (s, estado, pregunta, accion) => {
+    const m = window.prompt(pregunta); if (m == null) return;
+    if (!m.trim()) { alert("El motivo es obligatorio."); return; }
+    actualizar(s, { estado, motivo: m.trim().slice(0, 300) }, accion + ": " + m.trim().slice(0, 120));
+  };
+  const subirPapel = async (s, file) => {
+    if (!file) return;
+    try {
+      const a = await onSubirCarta(file, s.id);
+      await actualizar(s, { cartaPapel: a }, "Se subió la carta firmada en papel");
+    } catch (e) { alert("No se pudo subir: " + ((e && (e.code || e.message)) || e) + "\nSi menciona permisos, faltan las reglas de Storage para vacaciones."); }
+  };
+
+  if (!solicitudes) return <div style={{maxWidth:900, margin:"0 auto", color:C.muted, padding:20}}>Cargando vacaciones…</div>;
+  const lista = sols.filter(s => {
+    const e = vacEstado(s);
+    if (filtro === "pendientes") return e === "solicitada";
+    if (filtro === "activas") return e === "solicitada" || e === "autorizada";
+    return true;
+  }).sort((a, b) => String(b.inicio).localeCompare(String(a.inicio)));
+  const pendAut = sols.filter(s => s.estado === "solicitada" && puedeAutorizar(s)).length;
+
+  return (
+    <div style={{maxWidth:900, margin:"0 auto", padding:"0 4px"}}>
+      <div style={{fontSize:22, fontWeight:800, color:C.text}}>🏖️ Vacaciones</div>
+      <div style={{fontSize:12, color:C.muted, marginBottom:14}}>Días por antigüedad según el art. 76 de la LFT. Se descuentan días hábiles (lunes a viernes, sin días de descanso obligatorio). Nada se borra: se cancela con motivo.</div>
+      <div style={{display:"flex", gap:8, flexWrap:"wrap", marginBottom:14}}>
+        {tabBtn("sol", "📝 Solicitudes" + (pendAut ? " (" + pendAut + " por autorizar)" : ""))}
+        {tabBtn("saldo", "📊 Saldos")}
+      </div>
+
+      {tab === "sol" && (
+        <>
+          {!nueva ? (visibles.length > 0 && <div style={{marginBottom:14}}><Btn onClick={abrirNueva}>+ Nueva solicitud</Btn></div>) : (() => {
+            const p = activas.find(x => x.id === nueva.personaId);
+            const info = p ? infoVacaciones(p, sols, nueva.inicio || hoy) : null;
+            return (
+              <div style={{background:C.card, border:"1px solid "+C.accent, borderRadius:12, padding:"14px 16px", marginBottom:14}}>
+                <div style={{fontSize:15, fontWeight:800, color:C.text}}>Nueva solicitud de vacaciones</div>
+                {lbl("Trabajador *")}
+                <select value={nueva.personaId} onChange={e => setN({ personaId: e.target.value })} style={inp}>
+                  {visibles.map(x => <option key={x.id} value={x.id}>{x.nombre}{x.puesto ? " · " + x.puesto : ""}</option>)}
+                </select>
+                {p && (info && info.sinFecha
+                  ? <div style={{fontSize:12.5, color:C.danger, marginTop:6}}>Sin fecha de ingreso: captúrala en Usuarios y permisos.</div>
+                  : info && <div style={{fontSize:12.5, color:C.muted, marginTop:6}}>{info.N} año(s) de servicio · le corresponden {info.derechoPeriodo} día(s) en su periodo · <b style={{color:C.text}}>pendientes: {info.pendientes}</b> · autoriza: {(personas.find(x => (x.email||"").toLowerCase() === (p.supervisorEmail||"").toLowerCase()) || {}).nombre || p.supervisorEmail || "sin supervisor"}</div>)}
+                <div style={{display:"flex", gap:10, flexWrap:"wrap"}}>
+                  <div style={{flex:"1 1 160px"}}>{lbl("Del *")}<input type="date" value={nueva.inicio} onChange={e => setN({ inicio: e.target.value })} style={inp}/></div>
+                  <div style={{flex:"1 1 160px"}}>{lbl("Al *")}<input type="date" value={nueva.fin} min={nueva.inicio || undefined} onChange={e => setN({ fin: e.target.value })} style={inp}/></div>
+                  <div style={{flex:"0 1 130px"}}>{lbl("Días hábiles")}<input type="number" min="0" value={nueva.dias} onChange={e => setN({ dias: e.target.value, diasManual: true })} style={inp}/></div>
+                </div>
+                {nueva.fin && <div style={{fontSize:12.5, color:C.muted, marginTop:6}}>Regresa a trabajar el <b style={{color:C.text}}>{fmtFechaLarga(siguienteHabil(nueva.fin))}</b>{info && !info.sinFecha ? " · le quedarían " + (info.pendientes - (Number(nueva.dias) || 0)) + " día(s)" : ""}</div>}
+                {lbl("Observaciones (opcional)")}
+                <input value={nueva.nota} onChange={e => setN({ nota: e.target.value })} style={inp}/>
+                {lbl("Firma del trabajador *")}
+                <label style={{display:"flex", alignItems:"center", gap:8, fontSize:13, color:C.text, marginBottom:8}}>
+                  <input type="checkbox" checked={nueva.papel} onChange={e => setN({ papel: e.target.checked, firma: null })}/> Firmará la carta en papel (se sube escaneada después)
+                </label>
+                {!nueva.papel && <FirmaPad onCambio={img => setN({ firma: img })}/>}
+                <div style={{display:"flex", gap:8, marginTop:14}}>
+                  {btn(guardando ? "Guardando…" : "Registrar solicitud", "#16a34a", guardarNueva, guardando)}
+                  {btnG("Cancelar", () => setNueva(null))}
+                </div>
+              </div>
+            );
+          })()}
+          <div style={{display:"flex", gap:8, marginBottom:10, flexWrap:"wrap"}}>
+            {[["pendientes","Por autorizar"],["activas","Pendientes y autorizadas"],["todas","Todas"]].map(([v,t]) =>
+              <button key={v} onClick={() => setFiltro(v)} style={{border:"1px solid "+(filtro===v?C.info:C.border), background: filtro===v?C.info+"22":"transparent", color: filtro===v?C.info:C.muted, borderRadius:20, padding:"6px 12px", fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>{t}</button>)}
+          </div>
+          {lista.length === 0 && <div style={{color:C.muted, fontSize:13, padding:"12px 0"}}>No hay solicitudes en esta vista.</div>}
+          {lista.map(s => {
+            const e = vacEstado(s); const col = VAC_ESTADO_COL[e] || C.muted;
+            const aut = puedeAutorizar(s);
+            return (
+              <div key={s.id} style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"12px 14px", marginBottom:10}}>
+                <div style={{display:"flex", justifyContent:"space-between", gap:8, flexWrap:"wrap", alignItems:"center"}}>
+                  <div style={{fontSize:14.5, fontWeight:800, color:C.text}}>{s.personaNombre}</div>
+                  <span style={{fontSize:11.5, fontWeight:800, color:col, background:col+"22", border:"1px solid "+col+"66", borderRadius:6, padding:"2px 9px"}}>{VAC_ESTADO_LBL[e] || e}</span>
+                </div>
+                <div style={{fontSize:13, color:C.text, marginTop:4}}>{fmtFechaLarga(s.inicio)} al {fmtFechaLarga(s.fin)} · <b>{s.dias} día(s) hábil(es)</b> · regresa el {fmtFechaLarga(s.regreso)}</div>
+                <div style={{fontSize:12, color:C.muted, marginTop:3}}>Año de servicio {s.periodo} · pendientes después: {s.saldoDespues} · autoriza: {s.supervisorNombre}{s.motivo ? " · Motivo: " + s.motivo : ""}</div>
+                <div style={{display:"flex", gap:14, alignItems:"center", flexWrap:"wrap", marginTop:8, fontSize:12, color:C.muted}}>
+                  <span>Trabajador: {s.firmaTrabajador ? <b style={{color:C.success}}>✓ firmó</b> : s.cartaPapel ? <b style={{color:C.success}}>✓ en papel</b> : <b style={{color:"#e0a53a"}}>pendiente</b>}</span>
+                  <span>Supervisor: {s.firmaSupervisor ? <b style={{color:C.success}}>✓ {s.firmaSupervisor.papel ? "en papel" : "firmó"}</b> : <b style={{color:"#e0a53a"}}>pendiente</b>}</span>
+                  {s.cartaPapel && s.cartaPapel.url && <a href={s.cartaPapel.url} target="_blank" rel="noreferrer" style={{color:C.info}}>📎 carta en papel</a>}
+                </div>
+                <div style={{display:"flex", gap:8, flexWrap:"wrap", marginTop:10}}>
+                  {btnG("📄 Ver carta", () => setCarta(buildCartaVacacionesHtml(s)))}
+                  {s.estado === "solicitada" && !s.firmaTrabajador && !s.cartaPapel && btnG("✍️ Firma del trabajador", () => setFirmar({ s, quien: "trabajador", img: null }))}
+                  {s.estado === "solicitada" && aut && btn("✓ Autorizar y firmar", "#16a34a", () => autorizar(s))}
+                  {s.estado === "solicitada" && aut && btn("Rechazar", "#e5484d", () => conMotivo(s, "rechazada", "¿Por qué se rechaza la solicitud de " + s.personaNombre + "?", "Rechazada"))}
+                  {(s.estado === "solicitada" || (s.estado === "autorizada" && e !== "disfrutada")) && (aut || (s.personaEmail && s.personaEmail === miEmail && s.estado === "solicitada")) &&
+                    btnG("Cancelar", () => conMotivo(s, "cancelada", "¿Por qué se cancela? (queda registrado)", "Cancelada"))}
+                  {aut && s.estado !== "cancelada" && s.estado !== "rechazada" && (
+                    <label style={{border:"1px solid "+C.border, borderRadius:9, color:C.text, padding:"9px 14px", fontSize:13, fontWeight:700, cursor:"pointer"}}>
+                      📎 {s.cartaPapel ? "Reemplazar carta en papel" : "Subir carta firmada en papel"}
+                      <input type="file" accept="image/*,application/pdf" style={{display:"none"}} onChange={ev => { const f = ev.target.files && ev.target.files[0]; ev.target.value = ""; subirPapel(s, f); }}/>
+                    </label>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      {tab === "saldo" && (
+        <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"6px 14px"}}>
+          {visibles.length === 0 && <div style={{color:C.muted, fontSize:13, padding:12}}>No tienes personas a tu cargo.</div>}
+          {visibles.map(p => {
+            const i = infoVacaciones(p, sols, hoy);
+            const vencido = !i.sinFecha && i.limite && i.limite < hoy && i.pendientes > 0;
+            return (
+              <div key={p.id} style={{borderBottom:"1px solid "+C.border, padding:"10px 0"}}>
+                <div style={{display:"flex", justifyContent:"space-between", gap:8, flexWrap:"wrap", alignItems:"baseline"}}>
+                  <div style={{fontSize:14, fontWeight:800, color:C.text}}>{p.nombre} <span style={{fontSize:12, fontWeight:500, color:C.muted}}>{p.puesto ? "· " + p.puesto : ""}</span></div>
+                  {i.sinFecha ? <span style={{fontSize:12.5, color:C.danger, fontWeight:700}}>Sin fecha de ingreso</span>
+                    : <span style={{fontSize:20, fontWeight:800, color: i.pendientes > 0 ? C.success : C.muted}}>{i.pendientes} <span style={{fontSize:12, fontWeight:600, color:C.muted}}>día(s) pendientes</span></span>}
+                </div>
+                {!i.sinFecha && (
+                  <div style={{fontSize:12, color:C.muted, marginTop:3}}>
+                    Ingreso: {fmtFechaLarga(p.fechaIngreso)} · {i.N} año(s) de servicio · días del periodo: {i.derechoPeriodo}{i.arrastre ? " · de años anteriores: " + i.arrastre : ""} · tomados: {i.usados}
+                    <br/>Próximo aniversario: {fmtFechaLarga(i.proximoAniv)} ({i.proximoDerecho} días){i.limite ? " · disfrutar antes del " + fmtFechaLarga(i.limite) : ""}
+                    {vencido && <b style={{color:C.danger}}> · ⚠️ ya pasaron 6 meses del aniversario y tiene días pendientes</b>}
+                  </div>
+                )}
+                {esAdmin && !i.sinFecha && onEnviarKardex && (
+                  <button onClick={() => setKardex({ p, para: p.email || "", saludo: String(p.nombre || "").split(" ")[0], enviando: false })}
+                    style={{marginTop:8, border:"1px solid "+C.border, borderRadius:8, background:"transparent", color:C.info, padding:"6px 12px", fontSize:12.5, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>✉️ Enviar kardex por correo</button>
+                )}
+              </div>
+            );
+          })}
+          <div style={{fontSize:11.5, color:C.muted, padding:"10px 0"}}>Art. 81 LFT: las vacaciones deben concederse dentro de los 6 meses siguientes al aniversario. Fecha de ingreso, supervisor y días de años anteriores se capturan en Usuarios y permisos.</div>
+        </div>
+      )}
+
+      {firmar && (
+        <div onClick={() => setFirmar(null)} style={{position:"fixed", inset:0, background:"rgba(0,0,0,0.65)", zIndex:3000, display:"flex", alignItems:"center", justifyContent:"center", padding:16}}>
+          <div onClick={e => e.stopPropagation()} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:14, width:"100%", maxWidth:520, padding:"18px 20px"}}>
+            <div style={{fontSize:16, fontWeight:800, color:C.text}}>{firmar.quien === "trabajador" ? "Firma de " + firmar.s.personaNombre : "Autorizar: firma de " + miNombre}</div>
+            <div style={{fontSize:12.5, color:C.muted, margin:"4px 0 12px"}}>{firmar.s.dias} día(s) hábil(es), del {fmtFechaLarga(firmar.s.inicio)} al {fmtFechaLarga(firmar.s.fin)}.</div>
+            <FirmaPad onCambio={img => setFirmar(f => ({ ...f, img }))}/>
+            <div style={{display:"flex", gap:8, marginTop:14}}>
+              {btn(firmar.quien === "trabajador" ? "Guardar firma" : "Autorizar y firmar", "#16a34a", confirmarFirma)}
+              {btnG("Cancelar", () => setFirmar(null))}
+            </div>
+          </div>
+        </div>
+      )}
+      {carta && <PdfModal html={carta} onClose={() => setCarta(null)} titulo="Solicitud de vacaciones" archivo="Solicitud_vacaciones.html"/>}
+      {kardex && (() => {
+        const i = infoVacaciones(kardex.p, sols, hoy);
+        const enviar = async () => {
+          if (!/^\S+@\S+\.\S+$/.test(String(kardex.para).trim())) { alert("Escribe un correo válido."); return; }
+          setKardex(k => ({ ...k, enviando: true }));
+          try {
+            await onEnviarKardex(kardex.p.id, String(kardex.para).trim());
+            alert("Kardex enviado a " + kardex.para + ".");
+            setKardex(null);
+          } catch (e) { alert("No se pudo enviar: " + ((e && e.message) || e)); setKardex(k => k && ({ ...k, enviando: false })); }
+        };
+        return (
+          <div onClick={() => !kardex.enviando && setKardex(null)} style={{position:"fixed", inset:0, background:"rgba(0,0,0,0.65)", zIndex:3000, display:"flex", alignItems:"center", justifyContent:"center", padding:16}}>
+            <div onClick={e => e.stopPropagation()} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:14, width:"100%", maxWidth:560, maxHeight:"90vh", overflowY:"auto", padding:"18px 20px"}}>
+              <div style={{fontSize:16, fontWeight:800, color:C.text}}>✉️ Enviar kardex de vacaciones</div>
+              <div style={{fontSize:12.5, color:C.muted, marginTop:2}}>{kardex.p.nombre} · {i.pendientes} día(s) pendientes</div>
+              {lbl("Correo del trabajador *")}
+              <input value={kardex.para} onChange={e => setKardex(k => ({ ...k, para: e.target.value }))} placeholder="correo@ejemplo.com" style={inp}/>
+              {!kardex.p.email && <div style={{fontSize:11.5, color:C.muted, marginTop:4}}>No tiene correo registrado: escríbelo aquí, o guárdalo en Usuarios y personal para la próxima vez.</div>}
+              <div style={{marginTop:14, background:"#fff", color:"#111", borderRadius:10, padding:"14px 16px", fontSize:13, lineHeight:1.55}}>
+                <p style={{margin:"0 0 10px"}}>Hola {kardex.saludo}:</p>
+                <p style={{margin:"0 0 10px"}}>Con la finalidad de mantenerte informado y facilitar la planificación de tus vacaciones, te compartimos tu saldo de días pendientes por disfrutar:</p>
+                <p style={{margin:"0 0 10px"}}><b>Días de vacaciones pendientes: {i.pendientes}</b></p>
+                <p style={{margin:"0 0 10px", color:"#555"}}>Te invitamos a programar oportunamente tus vacaciones… (texto completo, firma y detalle del kardex)</p>
+              </div>
+              <div style={{fontSize:11.5, color:C.muted, marginTop:8}}>El saldo se recalcula al enviar con los datos guardados. Las respuestas del trabajador llegan a tu correo.</div>
+              <div style={{display:"flex", gap:8, marginTop:14}}>
+                {btn(kardex.enviando ? "Enviando…" : "Enviar correo", "#16a34a", enviar, kardex.enviando)}
+                {btnG("Cancelar", () => setKardex(null))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
+
 class ErrorBoundary extends Component {
   constructor(props){ super(props); this.state = { error: null }; }
   static getDerivedStateFromError(error){ return { error }; }
@@ -9613,52 +10065,123 @@ function ChecadorAdmin({ roster, onGuardarRoster, publicUrl, usuario }){
 }
 
 
-function GestionUsuarios({ usuariosDoc, onGuardar, miEmail }){
-  const [lista, setLista] = useState(() => (usuariosDoc && usuariosDoc.lista && usuariosDoc.lista.length) ? usuariosDoc.lista : USUARIOS_SEED);
-  useEffect(()=>{ if (usuariosDoc && usuariosDoc.lista && usuariosDoc.lista.length) setLista(usuariosDoc.lista); }, [usuariosDoc]);
+// Supervisor sugerido por nombre (solo para pre-llenar; el administrador lo confirma al guardar).
+const SUPERVISOR_SUGERIDO = [
+  [["andr", "mario", "isidra"], "krisia"],
+  [["alma", "vanesa", "vanessa"], "lorin"],
+  [["krisia", "lorin"], "gregorio"],
+];
+function normalizarListaUsuarios(lista){
+  const base = (lista || []).map(u => ({
+    id: u.id || (u.email ? String(u.email).toLowerCase() : "p_" + Math.random().toString(36).slice(2, 10)),
+    nombre: u.nombre || "", email: u.email || "", rol: u.rol || (u.email ? "ventas" : "sin"),
+    puesto: u.puesto || "", fechaIngreso: u.fechaIngreso || "", supervisorEmail: u.supervisorEmail || "",
+    vacArrastre: u.vacArrastre != null ? u.vacArrastre : "", vacInicioPeriodo: u.vacInicioPeriodo || "",
+    activo: u.activo !== false,
+  }));
+  const conCorreo = (frag) => base.find(x => x.email && x.rol !== "sin" && x.nombre.toLowerCase().includes(frag));
+  base.forEach(u => {
+    if (u.supervisorEmail) return;
+    const n = u.nombre.toLowerCase();
+    const regla = SUPERVISOR_SUGERIDO.find(([frags]) => frags.some(f => n.includes(f)));
+    if (!regla) return;
+    const sup = conCorreo(regla[1]);
+    if (sup && sup.email !== u.email) u.supervisorEmail = sup.email.toLowerCase();
+  });
+  return base;
+}
+function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
+  const [lista, setLista] = useState(() => normalizarListaUsuarios((usuariosDoc && usuariosDoc.lista && usuariosDoc.lista.length) ? usuariosDoc.lista : USUARIOS_SEED));
+  useEffect(()=>{ if (usuariosDoc && usuariosDoc.lista && usuariosDoc.lista.length) setLista(normalizarListaUsuarios(usuariosDoc.lista)); }, [usuariosDoc]);
   const [guardando, setGuardando] = useState(false);
   const C2 = C;
   const set = (i, campo, val) => setLista(p => p.map((u,idx)=> idx===i ? {...u,[campo]:val} : u));
-  const add = () => setLista(p => [...p, { nombre:"", email:"", rol:"ventas" }]);
-  const quitar = (i) => { if(window.confirm("¿Quitar a este usuario? Perderá el acceso a la app.")) setLista(p => p.filter((_,idx)=>idx!==i)); };
+  const add = (conAcceso) => setLista(p => [...p, { id:"p_" + Math.random().toString(36).slice(2,10), nombre:"", email:"", rol: conAcceso ? "ventas" : "sin", puesto:"", fechaIngreso:"", supervisorEmail:"", vacArrastre:"", vacInicioPeriodo:"", activo:true }]);
+  const importarChecador = () => {
+    const nombres = new Set(lista.map(u => u.nombre.trim().toLowerCase()));
+    const nuevos = (roster || []).filter(e => e.activo !== false && (e.nombre || "").trim() && !nombres.has(e.nombre.trim().toLowerCase()))
+      .map(e => ({ id:"chk_" + (e.id || Math.random().toString(36).slice(2,10)), nombre:e.nombre.trim(), email:"", rol:"sin", puesto: e.esChofer ? "Chofer" : "", fechaIngreso:"", supervisorEmail:"", vacArrastre:"", vacInicioPeriodo:"", activo:true }));
+    if (!nuevos.length) { alert("Todas las personas del checador ya están en la lista."); return; }
+    setLista(p => normalizarListaUsuarios([...p, ...nuevos]));
+    alert("Se agregaron " + nuevos.length + " persona(s) del checador. Revisa su puesto, fecha de ingreso y supervisor, y guarda.");
+  };
+  const supervisores = lista.filter(u => u.email && u.rol !== "sin" && u.activo !== false);
   const guardar = async () => {
-    const limpia = lista.map(u => ({ nombre:(u.nombre||"").trim(), email:(u.email||"").trim().toLowerCase(), rol:u.rol||"ventas" })).filter(u => u.email);
-    if (!limpia.some(u => u.rol === "admin")) { alert("Debe existir al menos un Administrador."); return; }
-    const emails = limpia.map(u=>u.email);
+    const limpia = lista.map(u => ({
+      id: u.id, nombre:(u.nombre||"").trim(), email:(u.email||"").trim().toLowerCase(), rol:u.rol||"sin",
+      puesto:(u.puesto||"").trim(), fechaIngreso:u.fechaIngreso||"", supervisorEmail:(u.supervisorEmail||"").trim().toLowerCase(),
+      vacArrastre: u.vacArrastre === "" || u.vacArrastre == null ? 0 : Number(u.vacArrastre) || 0,
+      vacInicioPeriodo: Number(u.vacInicioPeriodo) || (u.fechaIngreso ? Math.max(1, aniosServicio(u.fechaIngreso)) : 0),
+      activo: u.activo !== false,
+    })).filter(u => u.nombre || u.email);
+    const errores = [];
+    limpia.forEach(u => {
+      if (!u.nombre) errores.push("Falta el nombre de " + (u.email || "una persona"));
+      if (u.rol !== "sin" && !u.email) errores.push(u.nombre + ": con acceso a la app necesita correo");
+      if (u.activo && u.rol !== "admin" && !u.supervisorEmail) errores.push(u.nombre + ": falta asignar supervisor");
+      if (u.supervisorEmail && u.supervisorEmail === u.email) errores.push(u.nombre + ": no puede ser su propio supervisor");
+    });
+    if (errores.length) { alert("Revisa antes de guardar:\n\n• " + errores.join("\n• ")); return; }
+    if (!limpia.some(u => u.rol === "admin" && u.activo)) { alert("Debe existir al menos un Administrador activo."); return; }
+    const emails = limpia.filter(u=>u.email).map(u=>u.email);
     if (new Set(emails).size !== emails.length) { alert("Hay correos repetidos. Cada usuario debe tener un correo único."); return; }
-    if (!limpia.some(u => u.email === (miEmail||"").toLowerCase())) {
+    if (!limpia.some(u => u.email === (miEmail||"").toLowerCase() && u.activo)) {
       if (!window.confirm("⚠️ Tu propia cuenta ("+miEmail+") no está en la lista. Si guardas así, podrías perder el acceso. ¿Continuar?")) return;
     }
     setGuardando(true);
     try { await onGuardar(limpia); alert("Usuarios guardados."); } catch(e){ alert("Error: "+e.message); }
     setGuardando(false);
   };
+  const iS = (flex) => ({flex, width:"100%", minWidth:0, background:C2.surface, border:"1px solid "+C2.border, borderRadius:6, color:C2.text, padding:"9px 11px", fontSize:13, fontFamily:"inherit", outline:"none", boxSizing:"border-box"});
+  const etq = (t) => <div style={{fontSize:10.5, color:C2.muted, textTransform:"uppercase", letterSpacing:0.8, marginBottom:3}}>{t}</div>;
   return (
-    <div style={{maxWidth:820, margin:"0 auto", padding:"0 4px"}}>
-      <div style={{fontSize:22, fontWeight:800, color:C2.text, marginBottom:6}}>👥 Usuarios y permisos</div>
-      <div style={{fontSize:13, color:C2.muted, marginBottom:18}}>Da de alta y edita quién puede entrar a la app y con qué categoría. Cada persona entra con su cuenta de Google (su correo); no se manejan contraseñas.</div>
+    <div style={{maxWidth:900, margin:"0 auto", padding:"0 4px"}}>
+      <div style={{fontSize:22, fontWeight:800, color:C2.text, marginBottom:6}}>👥 Usuarios y personal</div>
+      <div style={{fontSize:13, color:C2.muted, marginBottom:18}}>Quién entra a la app y con qué categoría, y los datos de cada persona para vacaciones: puesto, fecha de ingreso y supervisor que autoriza. Cada persona con acceso entra con su cuenta de Google; quien no usa la app se registra como “Sin acceso”.</div>
       {lista.map((u,i)=>(
-        <div key={i} style={{background:C2.card, border:"1px solid "+C2.border, borderRadius:12, padding:"12px 14px", marginBottom:10, display:"flex", gap:10, flexWrap:"wrap", alignItems:"center"}}>
-          <input value={u.nombre||""} onChange={e=>set(i,"nombre",e.target.value)} placeholder="Nombre completo" style={{flex:"1 1 180px", background:C2.surface, border:"1px solid "+C2.border, borderRadius:6, color:C2.text, padding:"9px 11px", fontSize:13, outline:"none"}}/>
-          <input value={u.email||""} onChange={e=>set(i,"email",e.target.value)} placeholder="correo@gmail.com" style={{flex:"1 1 200px", background:C2.surface, border:"1px solid "+C2.border, borderRadius:6, color:C2.text, padding:"9px 11px", fontSize:13, outline:"none"}}/>
-          <select value={u.rol||"ventas"} onChange={e=>set(i,"rol",e.target.value)} style={{background:"#ffffff", border:"1px solid "+C2.border, borderRadius:6, color:"#1a1d27", padding:"9px 11px", fontSize:13, fontWeight:700, outline:"none"}}>
-            <option value="admin">Administrador</option>
-            <option value="ventas">Vendedor</option>
-            <option value="seguimiento">Seguimiento</option>
-          </select>
-          <button onClick={()=>quitar(i)} title="Quitar" style={{border:"none", background:"transparent", color:"#c0392b", fontSize:18, cursor:"pointer"}}>✕</button>
+        <div key={u.id || i} style={{background:C2.card, border:"1px solid "+C2.border, borderRadius:12, padding:"12px 14px", marginBottom:10, opacity: u.activo === false ? 0.55 : 1}}>
+          <div style={{display:"flex", gap:10, flexWrap:"wrap", alignItems:"flex-end"}}>
+            <div style={{flex:"1 1 200px"}}>{etq("Nombre completo")}<input value={u.nombre||""} onChange={e=>set(i,"nombre",e.target.value)} style={iS("1")}/></div>
+            <div style={{flex:"1 1 200px"}}>{etq("Correo (cuenta de Google)")}<input value={u.email||""} onChange={e=>set(i,"email",e.target.value)} placeholder={u.rol === "sin" ? "Opcional" : "correo@gmail.com"} style={iS("1")}/></div>
+            <div style={{flex:"0 1 170px"}}>{etq("Categoría en la app")}
+              <select value={u.rol||"sin"} onChange={e=>set(i,"rol",e.target.value)} style={{...iS("1"), background:"#ffffff", color:"#1a1d27", fontWeight:700, width:"100%"}}>
+                <option value="admin">Administrador</option>
+                <option value="ventas">Vendedor</option>
+                <option value="seguimiento">Seguimiento</option>
+                <option value="sin">Sin acceso a la app</option>
+              </select>
+            </div>
+          </div>
+          <div style={{display:"flex", gap:10, flexWrap:"wrap", alignItems:"flex-end", marginTop:10}}>
+            <div style={{flex:"1 1 150px"}}>{etq("Puesto")}<input value={u.puesto||""} onChange={e=>set(i,"puesto",e.target.value)} style={iS("1")}/></div>
+            <div style={{flex:"0 1 160px"}}>{etq("Fecha de ingreso")}<input type="date" value={u.fechaIngreso||""} onChange={e=>set(i,"fechaIngreso",e.target.value)} style={iS("1")}/></div>
+            <div style={{flex:"1 1 200px"}}>{etq("Supervisor (autoriza vacaciones)" + (u.rol === "admin" ? "" : " *"))}
+              <select value={u.supervisorEmail||""} onChange={e=>set(i,"supervisorEmail",e.target.value)} style={{...iS("1"), width:"100%", borderColor: !u.supervisorEmail && u.rol !== "admin" ? "#e5484d" : C2.border}}>
+                <option value="">{u.rol === "admin" ? "— Sin supervisor —" : "— Elige —"}</option>
+                {supervisores.filter(s => s.email !== u.email).map(s => <option key={s.email} value={s.email.toLowerCase()}>{s.nombre || s.email}</option>)}
+              </select>
+            </div>
+            <div style={{flex:"0 1 150px"}}>{etq("Días de años anteriores")}<input type="number" min="0" value={u.vacArrastre} onChange={e=>set(i,"vacArrastre",e.target.value)} placeholder="0" title="Días de vacaciones pendientes de periodos anteriores a este control" style={iS("1")}/></div>
+            <label style={{display:"flex", alignItems:"center", gap:6, fontSize:12.5, color:C2.text, paddingBottom:8}}>
+              <input type="checkbox" checked={u.activo !== false} onChange={e=>set(i,"activo",e.target.checked)}/> Activo
+            </label>
+          </div>
         </div>
       ))}
       <div style={{display:"flex", gap:10, marginTop:8, flexWrap:"wrap"}}>
-        <button onClick={add} style={{border:"1px solid "+C2.border, borderRadius:9, background:C2.surface, color:C2.text, padding:"10px 16px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>+ Agregar usuario</button>
-        <button onClick={guardar} disabled={guardando} style={{border:"none", borderRadius:9, background:C2.accent, color:"#1a1d27", padding:"10px 18px", fontSize:13, fontWeight:800, cursor:"pointer", fontFamily:"inherit", opacity:guardando?0.6:1}}>{guardando?"Guardando…":"Guardar cambios"}</button>
+        <button onClick={()=>add(true)} style={{border:"1px solid "+C2.border, borderRadius:9, background:C2.surface, color:C2.text, padding:"10px 16px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>+ Agregar usuario</button>
+        <button onClick={()=>add(false)} style={{border:"1px solid "+C2.border, borderRadius:9, background:C2.surface, color:C2.text, padding:"10px 16px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>+ Persona sin acceso a la app</button>
+        {roster && roster.length > 0 && <button onClick={importarChecador} style={{border:"1px solid "+C2.border, borderRadius:9, background:C2.surface, color:C2.text, padding:"10px 16px", fontSize:13, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>⇣ Traer personas del checador</button>}
+        <button onClick={guardar} disabled={guardando} style={{border:"none", borderRadius:9, background:C2.accent, color:"#1a1d27", padding:"10px 18px", fontSize:13, fontWeight:800, cursor:"pointer", fontFamily:"inherit", opacity: guardando?0.6:1}}>{guardando ? "Guardando…" : "Guardar"}</button>
       </div>
       <div style={{fontSize:12, color:C2.muted, marginTop:18, lineHeight:1.7, background:C2.card, border:"1px solid "+C2.border, borderRadius:10, padding:"12px 14px"}}>
         <b style={{color:C2.text}}>Categorías:</b><br/>
         • <b style={{color:C2.text}}>Administrador</b> — ve y administra todo.<br/>
         • <b style={{color:C2.text}}>Vendedor</b> — crea y ve sus propias órdenes.<br/>
         • <b style={{color:C2.text}}>Seguimiento</b> — producción, rutas, checador y bonos.<br/>
-        <span style={{color:C2.muted}}>El correo debe ser una cuenta de Google (Gmail o Google Workspace).</span>
+        • <b style={{color:C2.text}}>Sin acceso</b> — no entra a la app; se registra para vacaciones y expediente.<br/>
+        Para dar de baja a alguien, desmarca <b style={{color:C2.text}}>Activo</b>: pierde el acceso y su historial se conserva.<br/>
+        <span style={{color:C2.muted}}>“Días de años anteriores”: vacaciones pendientes de periodos previos a este control; desde hoy, la app suma sola los días de cada aniversario.</span>
       </div>
     </div>
   );
@@ -11624,6 +12147,56 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
       anuladaPorNombre: usuario.displayName || usuario.email, anuladaEl: new Date().toISOString() });
   };
 
+  // ── Vacaciones ──
+  // Personas (de config/usuarios) con id estable para ligar sus solicitudes.
+  const personasVac = (usuariosDoc && Array.isArray(usuariosDoc.lista) ? usuariosDoc.lista : []).filter(u => u.id);
+  const [vacaciones, setVacaciones] = useState(null);
+  useEffect(() => {
+    if (!usuario?.email || !rol || vista !== "vacaciones") return;
+    const yo = String(usuario.email).toLowerCase();
+    if (rol === "admin") {
+      return onSnapshot(collection(db, "vacaciones"), snap => setVacaciones(snap.docs.map(d => ({ ...d.data(), id: d.id }))), () => setVacaciones([]));
+    }
+    // Los demás solo leen lo de su equipo y lo suyo (así lo exigen las reglas).
+    let a = [], b = [];
+    const unir = () => { const m = {}; [...a, ...b].forEach(x => { m[x.id] = x; }); setVacaciones(Object.values(m)); };
+    const u1 = onSnapshot(query(collection(db, "vacaciones"), where("supervisorEmail", "==", yo)), snap => { a = snap.docs.map(d => ({ ...d.data(), id: d.id })); unir(); }, () => { a = []; unir(); });
+    const u2 = onSnapshot(query(collection(db, "vacaciones"), where("personaEmail", "==", yo)), snap => { b = snap.docs.map(d => ({ ...d.data(), id: d.id })); unir(); }, () => { b = []; unir(); });
+    return () => { u1(); u2(); };
+  }, [usuario, rol, vista]);
+  const guardarVacacion = async (rec, anterior) => {
+    await setDoc(doc(db, "vacaciones", rec.id), rec, { merge: true });
+    const yo = String(usuario.email).toLowerCase();
+    const rango = `${fmtFechaLarga(rec.inicio)} al ${fmtFechaLarga(rec.fin)} (${rec.dias} día(s))`;
+    if (!anterior) {
+      if (rec.supervisorEmail && rec.supervisorEmail !== yo)
+        avisarUsuario(rec.supervisorEmail, "🏖️ Solicitud de vacaciones", `${rec.personaNombre} solicita vacaciones del ${rango}. Revísala y autoriza en Vacaciones.`, "");
+      return;
+    }
+    if (anterior.estado !== rec.estado) {
+      const txt = rec.estado === "autorizada" ? "fue AUTORIZADA" : rec.estado === "rechazada" ? "fue RECHAZADA" + (rec.motivo ? " (" + rec.motivo + ")" : "") : rec.estado === "cancelada" ? "fue CANCELADA" + (rec.motivo ? " (" + rec.motivo + ")" : "") : "";
+      if (txt && rec.personaEmail && rec.personaEmail !== yo) avisarUsuario(rec.personaEmail, "🏖️ Tus vacaciones", `Tu solicitud de vacaciones del ${rango} ${txt}.`, "");
+      if (rec.estado === "cancelada" && rec.supervisorEmail && rec.supervisorEmail !== yo) avisarUsuario(rec.supervisorEmail, "🏖️ Vacaciones canceladas", `${rec.personaNombre}: la solicitud del ${rango} ${txt}.`, "");
+    }
+  };
+  const enviarKardexVacaciones = async (personaId, para) => {
+    const token = await auth.currentUser.getIdToken();
+    const r = await fetch("/api/kardexVacaciones", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ personaId, para }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ("Error " + r.status));
+    return d;
+  };
+  const subirCartaVacaciones = async (file, id) => {
+    const blob = await reducirFoto(file, 2000);
+    const limpio = String(file.name || "carta.jpg").replace(/[^\w.\-]+/g, "_").slice(-60);
+    const path = "vacaciones/" + id + "/" + Date.now().toString(36) + "_" + limpio;
+    const r = sRef(storage, path);
+    await uploadBytes(r, blob, { contentType: blob.type || file.type || "application/octet-stream" });
+    const url = await getDownloadURL(r);
+    return { nombre: file.name || "carta", url, path, tipo: blob.type || file.type || "", subidoPor: usuario.email, fecha: new Date().toISOString() };
+  };
+
   // ── Bonos mensuales ──
   useEffect(() => {
     if (!usuario?.email) return;
@@ -11700,7 +12273,8 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
   };
   const guardarUsuarios = async (lista) => {
     const roles = {};
-    lista.forEach(u => { if (u.email && u.rol) roles[u.email] = u.rol; });
+    // Solo entran a la app los activos con categoría (los "Sin acceso" quedan para vacaciones/expediente).
+    lista.forEach(u => { if (u.email && u.rol && u.rol !== "sin" && u.activo !== false) roles[u.email] = u.rol; });
     await setDoc(doc(db, "config", "usuarios"), { lista, roles, actualizadoPor: usuario.email, actualizado: new Date().toISOString() });
   };
 
@@ -12839,6 +13413,18 @@ const cancelar = async (id) => {
             </ModTile>
             )}
 
+            <ModTile order={ordHome("vacaciones")} reordenando={reordm} dnd={dndFor("vacaciones")} onClick={() => setVista("vacaciones")} label="Vacaciones"
+              stat={<span style={{color:C.muted}}>Solicitudes y saldos</span>}>
+              <svg width="72" height="72" viewBox="0 0 88 88" style={{display:"block"}}>
+                <defs><linearGradient id="gVac" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#38bdf8"/><stop offset="1" stopColor="#0369a1"/></linearGradient></defs>
+                <rect x="0" y="0" width="88" height="88" rx="20" fill="url(#gVac)"/>
+                <circle cx="62" cy="26" r="9" fill="#fde047"/>
+                <path d="M44 30 L44 66" stroke="#fff" strokeWidth="3.4" strokeLinecap="round"/>
+                <path d="M22 40 Q44 16 66 40 Z" fill="#fff"/>
+                <path d="M16 68 Q44 58 72 68" stroke="#fff" strokeWidth="3.4" fill="none" strokeLinecap="round"/>
+              </svg>
+            </ModTile>
+
             {puedeEditarSeguimiento && (
             <ModTile order={ordHome("abrir-checador")} reordenando={reordm} dnd={dndFor("abrir-checador")} onClick={() => window.open(window.location.origin + "/?checador=1", "_blank")} label="Abrir checador"
               stat={<span style={{color:C.muted}}>Para checar</span>}>
@@ -13132,11 +13718,24 @@ const cancelar = async (id) => {
         />
       )}
 
+      {vista === "vacaciones" && rol && (
+        <VacacionesModule
+          personas={personasVac}
+          solicitudes={vacaciones}
+          usuario={usuario}
+          esAdmin={rol === "admin"}
+          onGuardar={guardarVacacion}
+          onSubirCarta={subirCartaVacaciones}
+          onEnviarKardex={enviarKardexVacaciones}
+        />
+      )}
+
       {vista === "usuarios" && rol === "admin" && (
         <GestionUsuarios
           usuariosDoc={usuariosDoc}
           onGuardar={guardarUsuarios}
           miEmail={usuario.email}
+          roster={checadorRoster}
         />
       )}
 

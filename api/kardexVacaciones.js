@@ -1,0 +1,157 @@
+// api/kardexVacaciones.js
+// Envía por correo al trabajador su kardex de vacaciones (saldo de días pendientes y detalle).
+//
+// Lo llama la app (módulo Vacaciones → "Enviar kardex por correo") SOLO un administrador:
+// la función verifica el token de Firebase del usuario y que su rol sea "admin".
+// El saldo se recalcula aquí, con los datos guardados en Firestore (config/usuarios y la
+// colección vacaciones), para que el correo nunca dependa de lo que mande el navegador.
+// Cada envío queda registrado en la colección "kardexEnviados".
+//
+// Variables de entorno (las mismas de notificarEstatus.js):
+//   RESEND_API_KEY, FIREBASE_SERVICE_ACCOUNT
+
+const admin = require("firebase-admin");
+
+if (!admin.apps.length) {
+  admin.initializeApp({
+    credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)),
+  });
+}
+const db = admin.firestore();
+
+const emailValido = (s) => /^\S+@\S+\.\S+$/.test(String(s || "").trim());
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const MESES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
+
+// ── Misma regla que la app (art. 76 LFT) ──
+function diasVacLey(anios) {
+  const n = Math.floor(Number(anios) || 0);
+  if (n < 1) return 0;
+  if (n <= 5) return 10 + 2 * n;
+  return 22 + 2 * Math.floor((n - 6) / 5);
+}
+function hoyMX() {
+  // Fecha de hoy en Ciudad de México (YYYY-MM-DD)
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+function aniosServicio(ingreso, ref) {
+  if (!ingreso) return 0;
+  const [ay, am, ad] = ingreso.split("-").map(Number);
+  const [ry, rm, rd] = ref.split("-").map(Number);
+  let n = ry - ay;
+  if (rm < am || (rm === am && rd < ad)) n--;
+  return Math.max(0, n);
+}
+function aniversario(ingreso, n) {
+  const [y, m, d] = ingreso.split("-");
+  return (Number(y) + n) + "-" + m + "-" + d;
+}
+function fechaLarga(iso) {
+  if (!iso) return "—";
+  const [y, m, d] = String(iso).slice(0, 10).split("-").map(Number);
+  return d + " de " + MESES[m - 1] + " de " + y;
+}
+const cuenta = (s) => s && s.estado !== "rechazada" && s.estado !== "cancelada";
+function estadoTxt(s, hoy) {
+  if (s.estado === "autorizada") return s.fin && s.fin < hoy ? "Disfrutada" : "Autorizada";
+  return { solicitada: "Pendiente de autorizar", rechazada: "Rechazada", cancelada: "Cancelada" }[s.estado] || s.estado;
+}
+
+module.exports = async (req, res) => {
+  if (req.method !== "POST") return res.status(405).json({ error: "Método no permitido" });
+  try {
+    // 1) Solo administración
+    const m = String(req.headers.authorization || "").match(/^Bearer (.+)$/);
+    if (!m) return res.status(401).json({ error: "Falta autenticación" });
+    const tok = await admin.auth().verifyIdToken(m[1]);
+    const email = String(tok.email || "").toLowerCase();
+    const usSnap = await db.collection("config").doc("usuarios").get();
+    const us = usSnap.exists ? usSnap.data() : {};
+    const rol = email === "gerencia@worklife.com.mx" ? "admin" : ((us.roles || {})[email] || null);
+    if (rol !== "admin") return res.status(403).json({ error: "Solo administración puede enviar el kardex" });
+
+    const { personaId, para } = req.body || {};
+    if (!personaId) return res.status(400).json({ error: "Falta la persona" });
+    if (!emailValido(para)) return res.status(400).json({ error: "Correo de destino inválido" });
+    const persona = (us.lista || []).find(p => p.id === personaId);
+    if (!persona) return res.status(404).json({ error: "Persona no encontrada" });
+    if (!persona.fechaIngreso) return res.status(400).json({ error: "La persona no tiene fecha de ingreso" });
+
+    // 2) Saldo (misma lógica que la app)
+    const hoy = hoyMX();
+    const vSnap = await db.collection("vacaciones").where("personaId", "==", personaId).get();
+    const sols = vSnap.docs.map(d => d.data());
+    const N = aniosServicio(persona.fechaIngreso, hoy);
+    const nIni = Math.max(1, Number(persona.vacInicioPeriodo) || N || 1);
+    let derecho = 0;
+    for (let n = nIni; n <= N; n++) derecho += diasVacLey(n);
+    const arrastre = Number(persona.vacArrastre) || 0;
+    const usados = sols.filter(s => cuenta(s) && (Number(s.periodo) || 0) >= nIni).reduce((t, s) => t + (Number(s.dias) || 0), 0);
+    const pendientes = arrastre + derecho - usados;
+    const proxAniv = aniversario(persona.fechaIngreso, N + 1);
+
+    // 3) Correo
+    // El saludo usa el nombre del trabajador tal como está registrado (su primer nombre).
+    const nombreCorto = String(persona.nombre || "").trim().split(/\s+/)[0] || "";
+    const firmante = String(tok.name || "").trim();
+    const filas = sols.slice().sort((a, b) => String(b.inicio).localeCompare(String(a.inicio))).map(s => `
+      <tr>
+        <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(fechaLarga(s.inicio))} al ${esc(fechaLarga(s.fin))}</td>
+        <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:center">${esc(s.dias)}</td>
+        <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(estadoTxt(s, hoy))}</td>
+      </tr>`).join("");
+    const p = (t) => `<p style="margin:0 0 14px">${t}</p>`;
+    const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;color:#111827">
+      <div style="max-width:600px;margin:0 auto;padding:24px 16px">
+        <div style="background:#ffffff;border-radius:12px;padding:28px 26px;font-size:15px;line-height:1.6">
+          ${p("Hola " + esc(nombreCorto) + ":")}
+          ${p("Con la finalidad de mantenerte informado y facilitar la planificación de tus vacaciones, te compartimos tu saldo de días pendientes por disfrutar:")}
+          <div style="margin:18px 0;padding:16px 18px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;font-size:17px">
+            <b>Días de vacaciones pendientes: ${esc(pendientes)}</b>
+          </div>
+          ${p("Te invitamos a programar oportunamente tus vacaciones en coordinación con tu jefe inmediato, considerando tanto tus necesidades personales como la continuidad de nuestras operaciones.")}
+          ${p("En Worklife reconocemos la importancia del descanso y del equilibrio entre la vida laboral y personal, por lo que te alentamos a disfrutar de este tiempo.")}
+          ${p("Si tienes alguna duda sobre tu saldo de vacaciones o el proceso de solicitud, por favor, acércate a tu jefe inmediato.")}
+          <p style="margin:22px 0 0">Saludos cordiales,<br>${firmante ? esc(firmante) + "<br>" : ""}WORK-LIFE Uniformes</p>
+        </div>
+        <div style="background:#ffffff;border-radius:12px;padding:20px 22px;margin-top:14px;font-size:13px;line-height:1.55;color:#374151">
+          <div style="font-weight:bold;font-size:14px;color:#111827;margin-bottom:8px">Tu kardex de vacaciones al ${esc(fechaLarga(hoy))}</div>
+          Fecha de ingreso: ${esc(fechaLarga(persona.fechaIngreso))} · Años de servicio cumplidos: ${esc(N)}<br>
+          Días que te corresponden en tu periodo actual (art. 76 LFT): ${esc(diasVacLey(N))}<br>
+          ${arrastre ? "Días pendientes de años anteriores: " + esc(arrastre) + "<br>" : ""}
+          Días tomados o solicitados: ${esc(usados)}<br>
+          Tu próximo aniversario es el ${esc(fechaLarga(proxAniv))} (te corresponderán ${esc(diasVacLey(N + 1))} días).
+          ${filas ? `<table style="width:100%;border-collapse:collapse;margin-top:12px;font-size:13px">
+            <tr style="background:#f3f4f6"><th style="text-align:left;padding:6px 8px">Periodo</th><th style="padding:6px 8px">Días</th><th style="text-align:left;padding:6px 8px">Estatus</th></tr>
+            ${filas}</table>` : ""}
+        </div>
+      </div></body></html>`;
+
+    const apiKey = process.env.RESEND_API_KEY;
+    if (!apiKey) return res.status(500).json({ error: "RESEND_API_KEY no configurada" });
+    const payload = {
+      from: "WORK-LIFE Uniformes <avisos@notificaciones.worklife.com.mx>",
+      to: [String(para).trim()],
+      subject: "Tu saldo de vacaciones: " + pendientes + " día(s) pendientes",
+      html,
+      reply_to: email,
+    };
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return res.status(502).json({ error: "No se pudo enviar el correo", detalle: data });
+
+    // 4) Registro del envío
+    await db.collection("kardexEnviados").add({
+      personaId, nombre: persona.nombre || "", para: String(para).trim(), pendientes,
+      enviadoPor: email, enviadoPorNombre: firmante, resendId: data.id || "", fecha: new Date().toISOString(),
+    });
+    return res.status(200).json({ ok: true, pendientes, to: para });
+  } catch (e) {
+    console.error("kardexVacaciones:", e);
+    return res.status(500).json({ error: String((e && e.message) || e) });
+  }
+};

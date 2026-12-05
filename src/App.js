@@ -1223,6 +1223,56 @@ function patchCambioEtapaParcial(orden, nuevaEtapa, usuario, faltan){
   }
   return patch;
 }
+// Resumen legible de los cambios que afectan producción (para avisar a Seguimiento).
+function resumenCambiosProduccion(a, f){
+  if (!a || !f) return [];
+  const out = [];
+  const fF = (iso) => iso ? String(iso).slice(0,10).split("-").reverse().join("/") : "—";
+  // Bitácora de cambios del cliente: entradas nuevas
+  const ccA = (a.cambiosCliente || []).length;
+  (f.cambiosCliente || []).slice(ccA).forEach(c => out.push("Cambio del cliente: " + c.que + " (pidió " + c.solicita + ", autorizó " + c.autoriza + ")"));
+  if ((a.fechaRequerida || "") !== (f.fechaRequerida || "")) out.push("Fecha requerida " + fF(a.fechaRequerida) + " → " + fF(f.fechaRequerida));
+  if (String(a.totalPedido || "") !== String(f.totalPedido || "")) out.push("Total de piezas del pedido " + (a.totalPedido || "—") + " → " + (f.totalPedido || "—"));
+  // Prendas y tallas
+  const pa = a.prendas || [], pf = f.prendas || [];
+  const nom = (p, i) => (p && (p.descripcion || p.tipo)) || ("prenda " + (i + 1));
+  for (let i = 0; i < Math.max(pa.length, pf.length); i++) {
+    const x = pa[i], y = pf[i];
+    if (!x && y) { out.push("Prenda agregada: " + nom(y, i)); continue; }
+    if (x && !y) { out.push("Prenda quitada: " + nom(x, i)); continue; }
+    if ((x.descripcion || "") !== (y.descripcion || "") || (x.tipo || "") !== (y.tipo || "")) out.push("Prenda " + nom(x, i) + " → " + nom(y, i));
+    const tx = x.tallas || {}, ty = y.tallas || {};
+    const dif = [...new Set([...Object.keys(tx), ...Object.keys(ty)])]
+      .filter(t => (Number(tx[t]) || 0) !== (Number(ty[t]) || 0))
+      .map(t => t + ": " + (Number(tx[t]) || 0) + "→" + (Number(ty[t]) || 0));
+    if (dif.length) out.push("Tallas de " + nom(y, i) + " (" + dif.join(", ") + ")");
+  }
+  // Posiciones / logos
+  POSICIONES.forEach(p => {
+    const x = (a.posiciones || {})[p.key] || {}, y = (f.posiciones || {})[p.key] || {};
+    if (!x.logoImg && y.logoImg) { out.push("Logo nuevo en " + p.label); return; }
+    if (x.logoImg && !y.logoImg) { out.push("Se quitó el logo de " + p.label); return; }
+    if (!y.logoImg) return;
+    const cs = [];
+    if (x.logoImg !== y.logoImg) cs.push("logo");
+    [["tecnica","técnica"],["medida","medida"],["colores","colores"],["logotipos","logotipo"]].forEach(([k, l]) => { if ((x[k] || "") !== (y[k] || "")) cs.push(l + " " + (x[k] || "—") + " → " + (y[k] || "—")); });
+    if (cs.length) out.push(p.label + ": " + cs.join(", "));
+  });
+  // Ponchado (lo que indica ventas; lo que marca Seguimiento no cuenta)
+  const kx = (a.ponchado || {}), ky = (f.ponchado || {});
+  POSICIONES.forEach(p => {
+    const rx = (kx.pos || {})[p.key], ry = (ky.pos || {})[p.key];
+    if (rx !== ry && ry) out.push("Ponchado de " + p.label + ": " + (ry === "nuevo" ? "nuevo" : "ya existe"));
+    const dx = (kx.det || {})[p.key] || {}, dy = (ky.det || {})[p.key] || {};
+    const cs = [];
+    if (((dx.archivo || {}).url || "") !== ((dy.archivo || {}).url || "") && dy.archivo) cs.push("archivo");
+    if ((dx.medida || "") !== (dy.medida || "") && dx.medida !== undefined) cs.push("medida");
+    if ((dx.colores || "") !== (dy.colores || "") && dx.colores !== undefined) cs.push("colores");
+    if ((dx.notas || "") !== (dy.notas || "")) cs.push("indicaciones");
+    if (cs.length && rx === ry) out.push("Ponchado de " + p.label + " cambió: " + cs.join(", "));
+  });
+  return out;
+}
 // Etiqueta corta para lista y tablero.
 function badgeParcial(o){
   if (!o) return null;
@@ -12163,6 +12213,16 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     if (enviarRecibido) form = { ...form, avisoRecibido: true };
     await guardarOrden(form);
     avisosFlujoParcial(anterior, form);
+    // Ventas modificó una orden ya liberada: avisar a Seguimiento qué cambió (puede estar en producción).
+    if (anterior && rol !== "seguimiento" && anterior.liberada === true && form.liberada === true && !["entregada","cancelada"].includes(form.etapa)) {
+      const cambiosProd = resumenCambiosProduccion(anterior, form);
+      if (cambiosProd.length) {
+        const segs = Object.keys(rolesActivos || {}).filter(em => rolesActivos[em] === "seguimiento" && em !== usuario.email);
+        const lista = cambiosProd.slice(0, 4).join(" · ") + (cambiosProd.length > 4 ? " · y " + (cambiosProd.length - 4) + " cambio(s) más" : "");
+        segs.forEach(em => avisarUsuario(em, "✏️ Orden #" + (form.numero || "—") + " modificada por " + (usuario.displayName || usuario.email),
+          (form.cliente ? form.cliente + " · " : "") + lista + ". Revisa antes de producir.", form.id));
+      }
+    }
     if (enviarRecibido) notificarClienteCambioEtapa(form.id, "nueva");
     // El semáforo se recalcula solo (efecto reactivo sobre `ordenes`).
 // Registrar cambios en historial

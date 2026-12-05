@@ -10128,15 +10128,19 @@ function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
     const A = normNom(a).split(" ").filter(Boolean), B = normNom(b).split(" ").filter(Boolean);
     if (!A.length || !B.length) return false;
     const [corto, largo] = A.length <= B.length ? [A, B] : [B, A];
-    return corto[0] === largo[0] && corto.every(t => largo.includes(t));
+    // Un solo nombre ("Mario") debe ser el primer nombre del otro; con dos o más palabras,
+    // basta que todas estén en el otro nombre, en cualquier orden ("Méndez Camacho Vanessa" = "Vanessa Méndez").
+    if (corto.length === 1) return largo.includes(corto[0]) && (largo[0] === corto[0] || largo.length === 1);
+    return corto.every(t => largo.includes(t));
   };
   const importarChecador = () => {
     let agregados = 0, ligados = 0;
     const nueva = [...lista];
     (roster || []).filter(e => e.activo !== false && (e.nombre || "").trim()).forEach(e => {
       if (nueva.some(u => u.checadorId && u.checadorId === e.id)) return;            // ya ligado
-      const igual = nueva.find(u => !u.checadorId && mismoNombre(u.nombre, e.nombre));
-      if (igual) { igual.checadorId = e.id; ligados++; return; }                      // ya existía: solo se liga
+      // Si ya hay alguien con ese nombre (ligado o no), no se agrega otra vez: se liga si hace falta.
+      const igual = nueva.find(u => !u.checadorId && mismoNombre(u.nombre, e.nombre)) || nueva.find(u => mismoNombre(u.nombre, e.nombre));
+      if (igual) { if (!igual.checadorId) { igual.checadorId = e.id; ligados++; } return; }
       nueva.push({ id:"chk_" + (e.id || Math.random().toString(36).slice(2,10)), checadorId: e.id || "", nombre:e.nombre.trim(), email:"", rol:"sin",
                    puesto: e.esChofer ? "Chofer" : "", fechaIngreso:"", supervisorEmail:"", vacArrastre:"", vacInicioPeriodo:"", vacSaldoInicial:"", vacSaldoFecha:"", activo:true });
       agregados++;

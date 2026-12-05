@@ -9199,6 +9199,23 @@ function infoVacaciones(persona, solicitudes, refIso){
   const ref = refIso || isoD(new Date());
   if (!persona || !persona.fechaIngreso) return { sinFecha: true };
   const N = aniosServicio(persona.fechaIngreso, ref);
+  // Arranque con "saldo al día de hoy": ese saldo ya incluye todo lo anterior (años de derecho y
+  // vacaciones tomadas). Desde la fecha de captura la app suma cada aniversario nuevo y resta las
+  // solicitudes que empiezan en o después de esa fecha.
+  if (persona.vacSaldoFecha && persona.vacSaldoInicial !== "" && persona.vacSaldoInicial != null) {
+    const corte = persona.vacSaldoFecha;
+    const N0 = aniosServicio(persona.fechaIngreso, corte);
+    let derechoNuevo = 0;
+    for (let n = N0 + 1; n <= N; n++) derechoNuevo += diasVacLey(n);
+    const inicial = Number(persona.vacSaldoInicial) || 0;
+    const usados = (solicitudes || []).filter(s => s.personaId === persona.id && vacCuenta(s) && String(s.inicio || "") >= corte)
+                                      .reduce((t, s) => t + (Number(s.dias) || 0), 0);
+    const ultimoAniv = N >= 1 ? aniversario(persona.fechaIngreso, N) : null;
+    const limite = ultimoAniv ? (() => { const d = dLocal(ultimoAniv); d.setMonth(d.getMonth() + 6); return isoD(d); })() : null;
+    return { N, corte, saldoInicial: inicial, derechoNuevo, derechoPeriodo: diasVacLey(N), arrastre: 0, usados,
+             pendientes: inicial + derechoNuevo - usados, proximoAniv: aniversario(persona.fechaIngreso, N + 1),
+             proximoDerecho: diasVacLey(N + 1), ultimoAniv, limite };
+  }
   const nIni = Math.max(1, Number(persona.vacInicioPeriodo) || N || 1);
   let derecho = 0;
   for (let n = nIni; n <= N; n++) derecho += diasVacLey(n);
@@ -9519,7 +9536,7 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
                 </div>
                 {!i.sinFecha && (
                   <div style={{fontSize:12, color:C.muted, marginTop:3}}>
-                    Ingreso: {fmtFechaLarga(p.fechaIngreso)} · {i.N} año(s) de servicio · días del periodo: {i.derechoPeriodo}{i.arrastre ? " · de años anteriores: " + i.arrastre : ""} · tomados: {i.usados}
+                    Ingreso: {fmtFechaLarga(p.fechaIngreso)} · {i.N} año(s) de servicio · días del periodo: {i.derechoPeriodo}{i.corte ? " · saldo inicial " + i.saldoInicial + " al " + fmtFechaLarga(i.corte) + (i.derechoNuevo ? " · aniversarios desde entonces: +" + i.derechoNuevo : "") : (i.arrastre ? " · de años anteriores: " + i.arrastre : "")} · tomados{i.corte ? " desde entonces" : ""}: {i.usados}
                     <br/>Próximo aniversario: {fmtFechaLarga(i.proximoAniv)} ({i.proximoDerecho} días){i.limite ? " · disfrutar antes del " + fmtFechaLarga(i.limite) : ""}
                     {vencido && <b style={{color:C.danger}}> · ⚠️ ya pasaron 6 meses del aniversario y tiene días pendientes</b>}
                   </div>
@@ -9531,7 +9548,7 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
               </div>
             );
           })}
-          <div style={{fontSize:11.5, color:C.muted, padding:"10px 0"}}>Art. 81 LFT: las vacaciones deben concederse dentro de los 6 meses siguientes al aniversario. Fecha de ingreso, supervisor y días de años anteriores se capturan en Usuarios y permisos.</div>
+          <div style={{fontSize:11.5, color:C.muted, padding:"10px 0"}}>Art. 81 LFT: las vacaciones deben concederse dentro de los 6 meses siguientes al aniversario. Fecha de ingreso, supervisor y saldo inicial se capturan en Usuarios y personal.</div>
         </div>
       )}
 
@@ -10077,6 +10094,7 @@ function normalizarListaUsuarios(lista){
     nombre: u.nombre || "", email: u.email || "", rol: u.rol || (u.email ? "ventas" : "sin"),
     puesto: u.puesto || "", fechaIngreso: u.fechaIngreso || "", supervisorEmail: u.supervisorEmail || "",
     vacArrastre: u.vacArrastre != null ? u.vacArrastre : "", vacInicioPeriodo: u.vacInicioPeriodo || "",
+    vacSaldoInicial: u.vacSaldoInicial != null ? u.vacSaldoInicial : "", vacSaldoFecha: u.vacSaldoFecha || "",
     activo: u.activo !== false,
   }));
   const conCorreo = (frag) => base.find(x => x.email && x.rol !== "sin" && x.nombre.toLowerCase().includes(frag));
@@ -10095,7 +10113,12 @@ function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
   useEffect(()=>{ if (usuariosDoc && usuariosDoc.lista && usuariosDoc.lista.length) setLista(normalizarListaUsuarios(usuariosDoc.lista)); }, [usuariosDoc]);
   const [guardando, setGuardando] = useState(false);
   const C2 = C;
-  const set = (i, campo, val) => setLista(p => p.map((u,idx)=> idx===i ? {...u,[campo]:val} : u));
+  const set = (i, campo, val) => setLista(p => p.map((u,idx)=> {
+    if (idx !== i) return u;
+    // Al capturar o cambiar el saldo inicial, la fecha de corte es hoy (punto de partida del cálculo).
+    if (campo === "vacSaldoInicial") return { ...u, vacSaldoInicial: val, vacSaldoFecha: val === "" ? "" : isoD(new Date()) };
+    return { ...u, [campo]: val };
+  }));
   const add = (conAcceso) => setLista(p => [...p, { id:"p_" + Math.random().toString(36).slice(2,10), nombre:"", email:"", rol: conAcceso ? "ventas" : "sin", puesto:"", fechaIngreso:"", supervisorEmail:"", vacArrastre:"", vacInicioPeriodo:"", activo:true }]);
   const importarChecador = () => {
     const nombres = new Set(lista.map(u => u.nombre.trim().toLowerCase()));
@@ -10112,6 +10135,8 @@ function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
       puesto:(u.puesto||"").trim(), fechaIngreso:u.fechaIngreso||"", supervisorEmail:(u.supervisorEmail||"").trim().toLowerCase(),
       vacArrastre: u.vacArrastre === "" || u.vacArrastre == null ? 0 : Number(u.vacArrastre) || 0,
       vacInicioPeriodo: Number(u.vacInicioPeriodo) || (u.fechaIngreso ? Math.max(1, aniosServicio(u.fechaIngreso)) : 0),
+      vacSaldoInicial: u.vacSaldoInicial === "" || u.vacSaldoInicial == null ? "" : Number(u.vacSaldoInicial) || 0,
+      vacSaldoFecha: u.vacSaldoInicial === "" || u.vacSaldoInicial == null ? "" : (u.vacSaldoFecha || isoD(new Date())),
       activo: u.activo !== false,
     })).filter(u => u.nombre || u.email);
     const errores = [];
@@ -10161,7 +10186,8 @@ function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
                 {supervisores.filter(s => s.email !== u.email).map(s => <option key={s.email} value={s.email.toLowerCase()}>{s.nombre || s.email}</option>)}
               </select>
             </div>
-            <div style={{flex:"0 1 150px"}}>{etq("Días de años anteriores")}<input type="number" min="0" value={u.vacArrastre} onChange={e=>set(i,"vacArrastre",e.target.value)} placeholder="0" title="Días de vacaciones pendientes de periodos anteriores a este control" style={iS("1")}/></div>
+            <div style={{flex:"0 1 170px"}}>{etq("Saldo de vacaciones hoy")}<input type="number" min="0" value={u.vacSaldoInicial} onChange={e=>set(i,"vacSaldoInicial",e.target.value)} placeholder="Días pendientes" title="Días de vacaciones que tiene pendientes HOY. Es el punto de partida; desde aquí la app calcula sola." style={{...iS("1"), borderColor: u.fechaIngreso && u.vacSaldoInicial === "" ? "#e0a53a" : C2.border}}/>
+              {u.vacSaldoFecha && <div style={{fontSize:10.5, color:C2.muted, marginTop:3}}>al {u.vacSaldoFecha.split("-").reverse().join("/")}</div>}</div>
             <label style={{display:"flex", alignItems:"center", gap:6, fontSize:12.5, color:C2.text, paddingBottom:8}}>
               <input type="checkbox" checked={u.activo !== false} onChange={e=>set(i,"activo",e.target.checked)}/> Activo
             </label>
@@ -10181,7 +10207,7 @@ function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
         • <b style={{color:C2.text}}>Seguimiento</b> — producción, rutas, checador y bonos.<br/>
         • <b style={{color:C2.text}}>Sin acceso</b> — no entra a la app; se registra para vacaciones y expediente.<br/>
         Para dar de baja a alguien, desmarca <b style={{color:C2.text}}>Activo</b>: pierde el acceso y su historial se conserva.<br/>
-        <span style={{color:C2.muted}}>“Días de años anteriores”: vacaciones pendientes de periodos previos a este control; desde hoy, la app suma sola los días de cada aniversario.</span>
+        <span style={{color:C2.muted}}>“Saldo de vacaciones hoy”: los días que cada persona tiene pendientes al día de hoy (ya con lo que ha tomado en años pasados). Se captura una sola vez: desde esa fecha la app suma sola los días de cada aniversario y resta las vacaciones que se registren. Si lo cambias, la fecha de partida pasa a ser el día del cambio.</span>
       </div>
     </div>
   );

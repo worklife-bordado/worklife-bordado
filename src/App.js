@@ -10091,6 +10091,7 @@ const SUPERVISOR_SUGERIDO = [
 function normalizarListaUsuarios(lista){
   const base = (lista || []).map(u => ({
     id: u.id || (u.email ? String(u.email).toLowerCase() : "p_" + Math.random().toString(36).slice(2, 10)),
+    checadorId: u.checadorId || "",
     nombre: u.nombre || "", email: u.email || "", rol: u.rol || (u.email ? "ventas" : "sin"),
     puesto: u.puesto || "", fechaIngreso: u.fechaIngreso || "", supervisorEmail: u.supervisorEmail || "",
     vacArrastre: u.vacArrastre != null ? u.vacArrastre : "", vacInicioPeriodo: u.vacInicioPeriodo || "",
@@ -10120,18 +10121,39 @@ function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
     return { ...u, [campo]: val };
   }));
   const add = (conAcceso) => setLista(p => [...p, { id:"p_" + Math.random().toString(36).slice(2,10), nombre:"", email:"", rol: conAcceso ? "ventas" : "sin", puesto:"", fechaIngreso:"", supervisorEmail:"", vacArrastre:"", vacInicioPeriodo:"", activo:true }]);
+  // Compara nombres sin acentos, mayúsculas ni letras dobles, y acepta nombre corto vs. completo
+  // ("Vanesa" = "Vanessa Pérez", "Andres Perez" = "Andrés Pérez López").
+  const normNom = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-zñ ]/g, " ").replace(/(.)\1+/g, "$1").replace(/\s+/g, " ").trim();
+  const mismoNombre = (a, b) => {
+    const A = normNom(a).split(" ").filter(Boolean), B = normNom(b).split(" ").filter(Boolean);
+    if (!A.length || !B.length) return false;
+    const [corto, largo] = A.length <= B.length ? [A, B] : [B, A];
+    return corto[0] === largo[0] && corto.every(t => largo.includes(t));
+  };
   const importarChecador = () => {
-    const nombres = new Set(lista.map(u => u.nombre.trim().toLowerCase()));
-    const nuevos = (roster || []).filter(e => e.activo !== false && (e.nombre || "").trim() && !nombres.has(e.nombre.trim().toLowerCase()))
-      .map(e => ({ id:"chk_" + (e.id || Math.random().toString(36).slice(2,10)), nombre:e.nombre.trim(), email:"", rol:"sin", puesto: e.esChofer ? "Chofer" : "", fechaIngreso:"", supervisorEmail:"", vacArrastre:"", vacInicioPeriodo:"", activo:true }));
-    if (!nuevos.length) { alert("Todas las personas del checador ya están en la lista."); return; }
-    setLista(p => normalizarListaUsuarios([...p, ...nuevos]));
-    alert("Se agregaron " + nuevos.length + " persona(s) del checador. Revisa su puesto, fecha de ingreso y supervisor, y guarda.");
+    let agregados = 0, ligados = 0;
+    const nueva = [...lista];
+    (roster || []).filter(e => e.activo !== false && (e.nombre || "").trim()).forEach(e => {
+      if (nueva.some(u => u.checadorId && u.checadorId === e.id)) return;            // ya ligado
+      const igual = nueva.find(u => !u.checadorId && mismoNombre(u.nombre, e.nombre));
+      if (igual) { igual.checadorId = e.id; ligados++; return; }                      // ya existía: solo se liga
+      nueva.push({ id:"chk_" + (e.id || Math.random().toString(36).slice(2,10)), checadorId: e.id || "", nombre:e.nombre.trim(), email:"", rol:"sin",
+                   puesto: e.esChofer ? "Chofer" : "", fechaIngreso:"", supervisorEmail:"", vacArrastre:"", vacInicioPeriodo:"", vacSaldoInicial:"", vacSaldoFecha:"", activo:true });
+      agregados++;
+    });
+    if (!agregados && !ligados) { alert("Todas las personas del checador ya están en la lista."); return; }
+    setLista(normalizarListaUsuarios(nueva));
+    alert((agregados ? "Se agregaron " + agregados + " persona(s) nuevas del checador. " : "") + (ligados ? ligados + " ya existían y solo se ligaron al checador (no se duplicaron). " : "") + "Revisa y guarda.");
+  };
+  const quitar = (i) => {
+    const u = lista[i];
+    if (!window.confirm("¿Quitar a " + (u.nombre || "esta persona") + " de la lista?\n\nÚsalo solo para registros duplicados o capturados por error. Si la persona ya tiene vacaciones registradas, mejor desmarca “Activo”.")) return;
+    setLista(p => p.filter((_, idx) => idx !== i));
   };
   const supervisores = lista.filter(u => u.email && u.rol !== "sin" && u.activo !== false);
   const guardar = async () => {
     const limpia = lista.map(u => ({
-      id: u.id, nombre:(u.nombre||"").trim(), email:(u.email||"").trim().toLowerCase(), rol:u.rol||"sin",
+      id: u.id, checadorId: u.checadorId || "", nombre:(u.nombre||"").trim(), email:(u.email||"").trim().toLowerCase(), rol:u.rol||"sin",
       puesto:(u.puesto||"").trim(), fechaIngreso:u.fechaIngreso||"", supervisorEmail:(u.supervisorEmail||"").trim().toLowerCase(),
       vacArrastre: u.vacArrastre === "" || u.vacArrastre == null ? 0 : Number(u.vacArrastre) || 0,
       vacInicioPeriodo: Number(u.vacInicioPeriodo) || (u.fechaIngreso ? Math.max(1, aniosServicio(u.fechaIngreso)) : 0),
@@ -10191,6 +10213,9 @@ function GestionUsuarios({ usuariosDoc, onGuardar, miEmail, roster = [] }){
             <label style={{display:"flex", alignItems:"center", gap:6, fontSize:12.5, color:C2.text, paddingBottom:8}}>
               <input type="checkbox" checked={u.activo !== false} onChange={e=>set(i,"activo",e.target.checked)}/> Activo
             </label>
+            {(u.rol === "sin" || !u.email) && (
+              <button onClick={() => quitar(i)} title="Quitar (duplicado o error)" style={{border:"1px solid "+C2.border, borderRadius:8, background:"transparent", color:"#e5484d", padding:"7px 11px", fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit", marginBottom:6}}>✕ Quitar</button>
+            )}
           </div>
         </div>
       ))}

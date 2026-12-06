@@ -9140,6 +9140,7 @@ function IncidenciasPersonal({ data, error, choferes = [], esAdmin, usuario, onG
 // por el trabajador y el supervisor que autoriza. Colección `vacaciones`. Nada se borra.
 // ══════════════════════════════════════════════════════════════════════════
 const RAZON_SOCIAL = "OCEJO NOVOA CONSTRUCCIONES, S.A. de C.V.";
+const RFC_EMPRESA = "ONC991227973";
 // Días de vacaciones por años de servicio cumplidos (art. 76 LFT, reforma 2023).
 function diasVacLey(anios){
   const n = Math.floor(Number(anios) || 0);
@@ -9241,9 +9242,9 @@ function buildCartaVacacionesHtml(s){
   const est = vacEstado(s);
   return `<!doctype html><html><head><meta charset="utf-8"><title>Solicitud de vacaciones ${e(s.personaNombre || "")}</title>
   <style>
-    body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:40px 48px;font-size:14px;line-height:1.55}
-    .hdr{border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:22px;display:flex;justify-content:space-between;align-items:flex-end}
-    .rs{font-size:16px;font-weight:bold} .folio{font-size:12px;color:#444;text-align:right}
+    body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:40px 48px;font-size:14px;line-height:1.55;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .hdr{background:#182B55;color:#fff;border-radius:6px;padding:10px 18px;margin-bottom:22px;display:flex;justify-content:space-between;align-items:center;gap:16px}
+    .logo{width:190px;height:55px;overflow:hidden;flex-shrink:0} .logo img{height:210px;margin:-81px 0 0 -10px;display:block} .rs{font-size:14px;font-weight:bold;text-align:right} .rfc,.folio{font-size:12px;text-align:right;opacity:.9}
     h1{font-size:18px;text-align:center;margin:10px 0 22px;letter-spacing:1px}
     .lugar{text-align:right;margin-bottom:22px}
     table{border-collapse:collapse;width:100%;margin:16px 0} td,th{border:1px solid #999;padding:6px 9px;font-size:13px} th{background:#eee;text-align:left;width:52%}
@@ -9254,7 +9255,7 @@ function buildCartaVacacionesHtml(s){
     .estado{margin-top:26px;font-size:12px;color:#444;border-top:1px dashed #999;padding-top:8px}
     @media print{body{margin:18mm}}
   </style></head><body>
-  <div class="hdr"><div class="rs">${e(RAZON_SOCIAL)}</div><div class="folio">Folio: ${e(String(s.id || "").slice(-8).toUpperCase())}</div></div>
+  <div class="hdr"><div class="logo"><img src="${LOGO_WL}" alt="WORK-LIFE"></div><div><div class="rs">${e(RAZON_SOCIAL)}</div><div class="rfc">RFC: ${e(RFC_EMPRESA)}</div><div class="folio">Folio: ${e(String(s.id || "").slice(-8).toUpperCase())}</div></div></div>
   <div class="lugar">San Luis Potosí, S.L.P., a ${e(fmtFechaLarga(s.fechaSolicitud || s.registradoEl))}</div>
   <h1>SOLICITUD DE VACACIONES</h1>
   <p>${e(RAZON_SOCIAL)}<br>P r e s e n t e</p>
@@ -9320,12 +9321,90 @@ function FirmaPad({ onCambio, alto = 170 }){
   );
 }
 
+// Calendario mensual de vacaciones: muestra solo las solicitudes que el usuario ya puede ver.
+const VAC_CAL_COLORES = ["#3b82f6","#f59e0b","#10b981","#ec4899","#8b5cf6","#ef4444","#14b8a6","#f97316","#84cc16","#06b6d4","#a855f7","#eab308"];
+function iniciales(nombre){ const w = String(nombre || "").trim().split(/\s+/).filter(Boolean); return ((w[0] || "?")[0] + (w[1] ? w[1][0] : "")).toUpperCase(); }
+function CalendarioVacaciones({ solicitudes }){
+  const hoy = isoD(new Date());
+  const [mes, setMes] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1, 12); });
+  const [sel, setSel] = useState(hoy);
+  const vis = (solicitudes || []).filter(s => { const e = vacEstado(s); return (e === "solicitada" || e === "autorizada" || e === "disfrutada") && s.inicio && s.fin; });
+  const ids = [...new Set(vis.map(s => s.personaId || s.personaNombre))].sort((a, b) => {
+    const na = (vis.find(s => (s.personaId || s.personaNombre) === a) || {}).personaNombre || ""; const nb = (vis.find(s => (s.personaId || s.personaNombre) === b) || {}).personaNombre || "";
+    return na.localeCompare(nb); });
+  const colorDe = (s) => VAC_CAL_COLORES[Math.max(0, ids.indexOf(s.personaId || s.personaNombre)) % VAC_CAL_COLORES.length];
+  const y = mes.getFullYear(), m = mes.getMonth();
+  const fer = feriadosMX(y);
+  const primero = new Date(y, m, 1, 12); const offset = (primero.getDay() + 6) % 7;   // lunes primero
+  const nDias = new Date(y, m + 1, 0, 12).getDate();
+  const celdas = []; for (let i = 0; i < offset; i++) celdas.push(null);
+  for (let d = 1; d <= nDias; d++) celdas.push(isoD(new Date(y, m, d, 12)));
+  while (celdas.length % 7) celdas.push(null);
+  const deDia = (iso) => esDiaHabilVac(iso) ? vis.filter(s => s.inicio <= iso && s.fin >= iso) : [];
+  const delMes = vis.filter(s => s.inicio <= isoD(new Date(y, m, nDias, 12)) && s.fin >= isoD(primero));
+  const mover = (k) => { const d = new Date(y, m + k, 1, 12); setMes(d); setSel(null); };
+  const selLista = sel ? deDia(sel) : [];
+  const nav = { border:"1px solid " + C.border, background:"transparent", color:C.text, borderRadius:8, padding:"6px 12px", fontSize:15, cursor:"pointer", fontFamily:"inherit" };
+  return (
+    <div>
+      <div style={{display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:10}}>
+        <button style={nav} onClick={() => mover(-1)}>‹</button>
+        <div style={{fontSize:16, fontWeight:800, color:C.text}}>{MESES_NOMBRE[m][0].toUpperCase() + MESES_NOMBRE[m].slice(1)} {y}</div>
+        <button style={nav} onClick={() => mover(1)}>›</button>
+      </div>
+      <div style={{display:"grid", gridTemplateColumns:"repeat(7, minmax(0,1fr))", gap:3}}>
+        {["L","M","M","J","V","S","D"].map((t, i) => <div key={i} style={{textAlign:"center", fontSize:11, fontWeight:800, color:C.muted, padding:"2px 0"}}>{t}</div>)}
+        {celdas.map((iso, i) => {
+          if (!iso) return <div key={i}/>;
+          const d = dLocal(iso); const dw = d.getDay(); const finde = dw === 0 || dw === 6; const esFer = fer.includes(iso);
+          const gente = deDia(iso); const esSel = sel === iso;
+          return (
+            <div key={i} onClick={() => setSel(iso)} style={{minHeight:58, borderRadius:7, padding:"3px 3px 4px", cursor:"pointer",
+              background: finde || esFer ? "transparent" : C.card, border: "1px solid " + (esSel ? C.accent : iso === hoy ? C.info : C.border), opacity: finde ? 0.55 : 1}}>
+              <div style={{fontSize:11, fontWeight: iso === hoy ? 900 : 700, color: esFer ? C.danger : iso === hoy ? C.info : C.muted}}>{d.getDate()}{esFer ? " F" : ""}</div>
+              <div style={{display:"flex", flexWrap:"wrap", gap:2, marginTop:2}}>
+                {gente.slice(0, 4).map(s => { const c = colorDe(s); const pend = s.estado === "solicitada";
+                  return <span key={s.id} title={s.personaNombre} style={{fontSize:9.5, fontWeight:800, lineHeight:"14px", padding:"0 3px", borderRadius:4,
+                    background: pend ? "transparent" : c, color: pend ? c : "#fff", border: "1px " + (pend ? "dashed " : "solid ") + c}}>{iniciales(s.personaNombre)}</span>; })}
+                {gente.length > 4 && <span style={{fontSize:9.5, color:C.muted, fontWeight:800}}>+{gente.length - 4}</span>}
+              </div>
+            </div>);
+        })}
+      </div>
+      <div style={{display:"flex", gap:12, flexWrap:"wrap", fontSize:11.5, color:C.muted, margin:"8px 0 4px"}}>
+        <span><span style={{display:"inline-block", width:12, height:10, background:C.muted, borderRadius:3, marginRight:4}}/>Autorizada</span>
+        <span><span style={{display:"inline-block", width:12, height:10, border:"1px dashed " + C.muted, borderRadius:3, marginRight:4}}/>Por autorizar</span>
+        <span style={{color:C.danger}}>F = día de descanso obligatorio</span>
+      </div>
+      <div style={{background:C.card, border:"1px solid " + C.border, borderRadius:12, padding:"10px 14px", marginTop:10}}>
+        <div style={{fontSize:13, fontWeight:800, color:C.text, marginBottom:6}}>{sel ? fmtFechaLarga(sel) : "Toca un día para ver quién falta"}</div>
+        {sel && (selLista.length === 0
+          ? <div style={{fontSize:12.5, color:C.muted}}>{esDiaHabilVac(sel) ? "Nadie de vacaciones." : "No es día laborable."}</div>
+          : selLista.map(s => <div key={s.id} style={{display:"flex", alignItems:"flex-start", gap:8, fontSize:12.5, color:C.text, padding:"4px 0"}}>
+              <span style={{width:10, height:10, borderRadius:3, background: colorDe(s), flexShrink:0, marginTop:3}}/>
+              <div><b>{s.personaNombre}</b><div style={{color:C.muted}}>{fmtFechaLarga(s.inicio)} al {fmtFechaLarga(s.fin)} · {s.estado === "solicitada" ? "por autorizar" : "autorizada"}</div></div>
+            </div>))}
+      </div>
+      {delMes.length > 0 && (
+        <div style={{marginTop:10, fontSize:12, color:C.muted}}>
+          <div style={{fontWeight:800, marginBottom:4}}>En {MESES_NOMBRE[m].toLowerCase()}:</div>
+          {[...new Map(delMes.map(s => [s.personaId || s.personaNombre, s])).values()].map(s => {
+            const ds = delMes.filter(x => (x.personaId || x.personaNombre) === (s.personaId || s.personaNombre));
+            const dias = ds.reduce((a, x) => { let n = 0; for (let d = dLocal(x.inicio); isoD(d) <= x.fin; d.setDate(d.getDate() + 1)) { const iso = isoD(d); if (iso.slice(0, 7) === isoD(primero).slice(0, 7) && esDiaHabilVac(iso)) n++; } return a + n; }, 0);
+            return <div key={s.id} style={{display:"flex", alignItems:"center", gap:6, padding:"2px 0"}}><span style={{width:10, height:10, borderRadius:3, background: colorDe(s)}}/>{iniciales(s.personaNombre)} · {s.personaNombre} · {dias} día(s)</div>;
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuardar, onSubirCarta, onEnviarKardex }){
   const [kardex, setKardex] = useState(null);         // { p, para, saludo, enviando }
   const miEmail = String(usuario?.email || "").toLowerCase();
   const miNombre = usuario?.displayName || usuario?.email || "Usuario";
   const [tab, setTab] = useState("sol");
-  const [filtro, setFiltro] = useState("activas");
+  const [filtro, setFiltro] = useState(null);   // null = automático (por autorizar si hay, si no próximas)
   const [nueva, setNueva] = useState(null);
   const [guardando, setGuardando] = useState(false);
   const [firmar, setFirmar] = useState(null);          // { s, quien: "trabajador"|"supervisor", img }
@@ -9336,6 +9415,7 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
   const visibles = esAdmin ? activas : activas.filter(p => p === yo || (p.supervisorEmail || "").toLowerCase() === miEmail);
   const sols = (solicitudes || []);
   const puedeAutorizar = (s) => esAdmin || (s.supervisorEmail || "").toLowerCase() === miEmail;
+  const esSupervisor = esAdmin || activas.some(p => (p.supervisorEmail || "").toLowerCase() === miEmail);
   const inp = { width:"100%", boxSizing:"border-box", background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, padding:"10px 12px", fontSize:13.5, fontFamily:"inherit", outline:"none" };
   const lbl = (t) => <div style={{fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:1, margin:"12px 0 5px"}}>{t}</div>;
   const btn = (label, col, onClick, dis) => <button disabled={dis} onClick={onClick} style={{border:"none", borderRadius:9, background:col, color:"#fff", padding:"9px 14px", fontSize:13, fontWeight:800, cursor: dis ? "default" : "pointer", fontFamily:"inherit", opacity: dis ? 0.6 : 1}}>{label}</button>;
@@ -9428,12 +9508,17 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
   };
 
   if (!solicitudes) return <div style={{maxWidth:900, margin:"0 auto", color:C.muted, padding:20}}>Cargando vacaciones…</div>;
-  const lista = sols.filter(s => {
+  const enFiltro = (s, f) => {
     const e = vacEstado(s);
-    if (filtro === "pendientes") return e === "solicitada";
-    if (filtro === "activas") return e === "solicitada" || e === "autorizada";
+    if (f === "pendientes") return e === "solicitada";
+    if (f === "curso") return e === "autorizada" && String(s.inicio) <= hoy;
+    if (f === "proximas") return e === "autorizada" && String(s.inicio) > hoy;
     return true;
-  }).sort((a, b) => String(b.inicio).localeCompare(String(a.inicio)));
+  };
+  const nFiltro = (f) => sols.filter(s => enFiltro(s, f)).length;
+  const filtroEf = filtro || (nFiltro("pendientes") > 0 ? "pendientes" : "proximas");
+  const lista = sols.filter(s => enFiltro(s, filtroEf))
+    .sort((a, b) => filtroEf === "todas" ? String(b.inicio).localeCompare(String(a.inicio)) : String(a.inicio).localeCompare(String(b.inicio)));
   const pendAut = sols.filter(s => s.estado === "solicitada" && puedeAutorizar(s)).length;
 
   return (
@@ -9441,8 +9526,9 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
       <div style={{fontSize:22, fontWeight:800, color:C.text}}>🏖️ Vacaciones</div>
       <div style={{fontSize:12, color:C.muted, marginBottom:14}}>Días por antigüedad según el art. 76 de la LFT. Se descuentan días hábiles (lunes a viernes, sin días de descanso obligatorio). Nada se borra: se cancela con motivo.</div>
       <div style={{display:"flex", gap:8, flexWrap:"wrap", marginBottom:14}}>
-        {tabBtn("sol", "📝 Solicitudes" + (pendAut ? " (" + pendAut + " por autorizar)" : ""))}
+        {tabBtn("sol", "📝 Solicitudes" + (pendAut ? " (" + pendAut + ")" : ""))}
         {tabBtn("saldo", "📊 Saldos")}
+        {tabBtn("cal", "📅 Calendario")}
       </div>
 
       {tab === "sol" && (
@@ -9481,8 +9567,8 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
             );
           })()}
           <div style={{display:"flex", gap:8, marginBottom:10, flexWrap:"wrap"}}>
-            {[["pendientes","Por autorizar"],["activas","Pendientes y autorizadas"],["todas","Todas"]].map(([v,t]) =>
-              <button key={v} onClick={() => setFiltro(v)} style={{border:"1px solid "+(filtro===v?C.info:C.border), background: filtro===v?C.info+"22":"transparent", color: filtro===v?C.info:C.muted, borderRadius:20, padding:"6px 12px", fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>{t}</button>)}
+            {[["pendientes", esSupervisor ? "Por autorizar" : "Esperando respuesta"],["curso","En curso"],["proximas","Próximas"],["todas","Todas"]].map(([v,t0]) => { const k = nFiltro(v); const t = t0 + (v !== "todas" && k ? " (" + k + ")" : ""); return (
+              <button key={v} onClick={() => setFiltro(v)} style={{border:"1px solid "+(filtroEf===v?C.info:C.border), background: filtroEf===v?C.info+"22":"transparent", color: filtroEf===v?C.info:C.muted, borderRadius:20, padding:"6px 12px", fontSize:12, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>{t}</button>); })}
           </div>
           {lista.length === 0 && <div style={{color:C.muted, fontSize:13, padding:"12px 0"}}>No hay solicitudes en esta vista.</div>}
           {lista.map(s => {
@@ -9506,8 +9592,10 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
                   {s.estado === "solicitada" && !s.firmaTrabajador && !s.cartaPapel && btnG("✍️ Firma del trabajador", () => setFirmar({ s, quien: "trabajador", img: null }))}
                   {s.estado === "solicitada" && aut && btn("✓ Autorizar y firmar", "#16a34a", () => autorizar(s))}
                   {s.estado === "solicitada" && aut && btn("Rechazar", "#e5484d", () => conMotivo(s, "rechazada", "¿Por qué se rechaza la solicitud de " + s.personaNombre + "?", "Rechazada"))}
-                  {(s.estado === "solicitada" || (s.estado === "autorizada" && e !== "disfrutada")) && (aut || (s.personaEmail && s.personaEmail === miEmail && s.estado === "solicitada")) &&
-                    btnG("Cancelar", () => conMotivo(s, "cancelada", "¿Por qué se cancela? (queda registrado)", "Cancelada"))}
+                  {s.estado === "solicitada" && s.personaEmail && s.personaEmail === miEmail &&
+                    btnG("Cancelar mi solicitud", () => conMotivo(s, "cancelada", "¿Por qué cancelas tu solicitud? (queda registrado)", "Cancelada por el trabajador"))}
+                  {s.estado === "autorizada" && e !== "disfrutada" && aut &&
+                    btnG("Cancelar (no se tomarán)", () => conMotivo(s, "cancelada", "¿Por qué se cancelan estas vacaciones ya autorizadas? (queda registrado)", "Cancelada"))}
                   {aut && s.estado !== "cancelada" && s.estado !== "rechazada" && (
                     <label style={{border:"1px solid "+C.border, borderRadius:9, color:C.text, padding:"9px 14px", fontSize:13, fontWeight:700, cursor:"pointer"}}>
                       📎 {s.cartaPapel ? "Reemplazar carta en papel" : "Subir carta firmada en papel"}
@@ -9520,6 +9608,8 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
           })}
         </>
       )}
+
+      {tab === "cal" && <CalendarioVacaciones solicitudes={sols}/>}
 
       {tab === "saldo" && (
         <div style={{background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"6px 14px"}}>
@@ -9548,7 +9638,7 @@ function VacacionesModule({ personas = [], solicitudes, usuario, esAdmin, onGuar
               </div>
             );
           })}
-          <div style={{fontSize:11.5, color:C.muted, padding:"10px 0"}}>Art. 81 LFT: las vacaciones deben concederse dentro de los 6 meses siguientes al aniversario. Fecha de ingreso, supervisor y saldo inicial se capturan en Usuarios y personal.</div>
+          <div style={{fontSize:11.5, color:C.muted, padding:"10px 0"}}>Art. 81 LFT: las vacaciones deben concederse dentro de los 6 meses siguientes al aniversario.{esAdmin ? " Fecha de ingreso, supervisor y saldo inicial se capturan en Usuarios y personal." : " Si ves un dato incorrecto, avisa a tu supervisor."}</div>
         </div>
       )}
 

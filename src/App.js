@@ -208,8 +208,8 @@ const ETAPAS = [
   {id:"esperaPrendas", label:"Esperando prendas", color:"#b7791f"},
   {id:"bordado",   label:"En Bordado",      color:"#5c8fe0"},
   {id:"calidad",   label:"Control Calidad", color:"#f5a623"},
-  {id:"liberado",  label:"Liberado",        color:"#16a34a"},
   {id:"espera",    label:"En espera de faltante", color:"#2fa19b"},
+  {id:"liberado",  label:"Liberado",        color:"#16a34a"},
   {id:"entregada", label:"Entregada",       color:"#4caf7d"},
   {id:"retrabajo", label:"Retrabajo",       color:"#8e44ad"},
   {id:"cancelada", label:"Cancelada",       color:"#c0392b"},
@@ -1273,6 +1273,56 @@ function resumenCambiosProduccion(a, f){
   });
   return out;
 }
+// ── Entregas revisadas en Control Calidad (cada recepción, parcial o total) ──
+// entregasCalidad = [{ n, fecha, por, porNombre, entrega, piezas:{ "<idx prenda>": { <talla>: cant } }, total,
+//   conteo, tallas, bordado, resultado:"aceptado"|"rechazado", tipo:"parcial"|"total"|"rerevision",
+//   faltanDespues, cierraLegado, nota }]
+// Solo las entregas ACEPTADAS cuentan como liberadas; una "rerevision" (después de retrabajo, cuando
+// todo ya se había liberado) no suma piezas. "cierraLegado" = la orden ya tuvo un parcial antes de
+// existir este registro y esa entrega completa el pedido.
+function pedidoPorTalla(o){
+  const out = {};
+  ((o && o.prendas) || []).forEach((p, i) => TALLAS.forEach(t => {
+    const q = parseInt(p && p.tallas && p.tallas[t]) || 0;
+    if (q > 0) (out[i] = out[i] || {})[t] = q;
+  }));
+  return out;
+}
+function sumaPT(m){ return Object.values(m || {}).reduce((s, ts) => s + Object.values(ts || {}).reduce((a, q) => a + (parseInt(q) || 0), 0), 0); }
+function entregasAceptadas(o){ return ((o && o.entregasCalidad) || []).filter(e => e && e.resultado === "aceptado"); }
+function liberadoPorTalla(o){
+  const out = {};
+  entregasAceptadas(o).filter(e => e.tipo !== "rerevision").forEach(e => Object.entries(e.piezas || {}).forEach(([i, ts]) =>
+    Object.entries(ts || {}).forEach(([t, q]) => { const n = parseInt(q) || 0; if (n > 0) { out[i] = out[i] || {}; out[i][t] = (out[i][t] || 0) + n; } })));
+  return out;
+}
+function restarPT(a, b){
+  const out = {};
+  Object.entries(a || {}).forEach(([i, ts]) => Object.entries(ts || {}).forEach(([t, q]) => {
+    const r = (parseInt(q) || 0) - (parseInt((b && b[i] || {})[t]) || 0);
+    if (r > 0) (out[i] = out[i] || {})[t] = r;
+  }));
+  return out;
+}
+function pendientePorTalla(o){
+  if (entregasAceptadas(o).some(e => e.cierraLegado)) return {};
+  return restarPT(pedidoPorTalla(o), liberadoPorTalla(o));
+}
+function textoPT(o, m){
+  const prendas = (o && o.prendas) || [];
+  return Object.entries(m || {}).map(([i, ts]) => {
+    const p = prendas[i] || {};
+    const nom = (p.descripcion || "").trim() || ("Prenda " + (Number(i) + 1));
+    return nom + ": " + Object.entries(ts || {}).filter(([, q]) => (parseInt(q) || 0) > 0).map(([t, q]) => q + " " + t).join(", ");
+  }).join(" · ");
+}
+// Resumen para lista/tablero: piezas del pedido, liberadas y faltantes.
+function avanceEntregas(o){
+  const pedido = sumaPT(pedidoPorTalla(o));
+  const acept = entregasAceptadas(o);
+  const faltan = sumaPT(pendientePorTalla(o));
+  return { pedido, liberado: Math.max(0, pedido - faltan), faltan, nAceptadas: acept.length, hay: ((o && o.entregasCalidad) || []).length > 0 };
+}
 // Etiqueta corta para lista y tablero.
 function badgeParcial(o){
   if (!o) return null;
@@ -1280,10 +1330,14 @@ function badgeParcial(o){
     const d = (o.esperaPrendas || {}).decision;
     return d === "parcial" ? { t:"🧵 Bordar el parcial", c:"#e0a53a" } : d === "esperar" ? { t:"⏳ Esperar prendas completas", c:"#5c8fe0" } : { t:"⏳ Prendas incompletas · sin respuesta del vendedor", c:"#b7791f" };
   }
+  const av = avanceEntregas(o);
+  const falTxt = av.hay && av.faltan > 0 ? " · faltan " + av.faltan + " pzs" : "";
   if (o.etapa === "espera" && o.entregaParcial) {
     const d = (o.envioParcial || {}).decision;
-    return d === "enviar" ? { t:"🚚 Enviar el parcial", c:"#16a34a" } : d === "esperar" ? { t:"⏸ Parcial: esperar a completar", c:"#5c8fe0" } : { t:"📦 Parcial listo · sin respuesta del vendedor", c:"#b7791f" };
+    return d === "enviar" ? { t:"🚚 Enviar el parcial" + falTxt, c:"#16a34a" } : d === "esperar" ? { t:"⏸ Parcial: esperar a completar" + falTxt, c:"#5c8fe0" } : { t:"📦 Parcial liberado · sin respuesta del vendedor" + falTxt, c:"#b7791f" };
   }
+  if (o.etapa === "espera" && av.hay && av.faltan > 0) return { t:"🧵 Parcial liberado" + falTxt, c:"#e0a53a" };
+  if (["bordado","calidad"].includes(o.etapa) && av.nAceptadas > 0 && av.faltan > 0) return { t:"🧵 " + av.nAceptadas + " parcial(es) liberado(s)" + falTxt, c:"#e0a53a" };
   if (o.entregaParcial && ["bordado","calidad","liberado","retrabajo"].includes(o.etapa)) return { t:"🧵 Entrega parcial", c:"#e0a53a" };
   return null;
 }
@@ -2032,8 +2086,8 @@ useEffect(() => {
   const [rtModal, setRtModal] = useState(null);     // null | { moverEtapa: bool }
   const [rtNuevo, setRtNuevo] = useState({ detecto:"", causaCat:"", detalle:"", area:"", persona:"", personaCl:"", tipoInc:"" });
   const [rtGuardando, setRtGuardando] = useState(false);
-  const abrirAltaRetrabajo = (moverEtapa) => {
-    setRtNuevo({ detecto: form.etapa === "entregada" ? "cliente" : "", causaCat:"", detalle:"", area:"", persona:"", personaCl:"", tipoInc:"" });
+  const abrirAltaRetrabajo = (moverEtapa, pre) => {
+    setRtNuevo({ detecto: form.etapa === "entregada" ? "cliente" : "", causaCat:"", detalle:"", area:"", persona:"", personaCl:"", tipoInc:"", ...(pre || {}) });
     setRtModal({ moverEtapa });
   };
   const confirmarAltaRetrabajo = async () => {
@@ -2102,7 +2156,7 @@ useEffect(() => {
   const [ccDraft, setCcDraft] = useState({ que:"", solicita:"", autoriza:"" });
   const [rcDraft, setRcDraft] = useState({ proveedor:"", conteo:false, tallas:false, calidad:false, resultado:"", nota:"" });
   const agregarRecepcion = async () => {
-    if (!puedeEditarSeguimiento) return;
+    if (!puedeEditarSeguimiento || form.etapa !== "calidad") return;
     if (!rcDraft.proveedor.trim()) { alert("Indica el proveedor / maquila."); return; }
     if (!rcDraft.resultado)        { alert("Indica el resultado: aceptado o rechazado."); return; }
     const nombre = usuario?.displayName || usuario?.email || "Usuario";
@@ -2118,6 +2172,80 @@ useEffect(() => {
     setForm(f);
     setRcDraft({ proveedor:"", conteo:false, tallas:false, calidad:false, resultado:"", nota:"" });
     try { await onSave(f); } catch (e) { alert("No se pudo guardar: " + ((e && e.message) || e)); }
+  };
+  // ── Revisión de lo recibido en Control Calidad (entregas parciales o total) ──
+  const [revDraft, setRevDraft] = useState(null);       // null = se arma con lo que falta
+  const [revGuardando, setRevGuardando] = useState(false);
+  useEffect(() => { setRevDraft(null); }, [form.etapa]);
+  const initRevDraft = () => {
+    const ped = pedidoPorTalla(form), pend = pendientePorTalla(form);
+    const base = (sumaPT(ped) > 0 && sumaPT(pend) === 0) ? ped : pend;
+    const piezas = {};
+    Object.entries(base).forEach(([i, ts]) => { piezas[i] = {}; Object.entries(ts).forEach(([t, q]) => { piezas[i][t] = String(q); }); });
+    return { piezas, entrega: form.bordador || "", conteo:false, tallas:false, bordado:false, resultado:"", nota:"", cierraLegado:false };
+  };
+  const registrarEntrega = async () => {
+    if (!puedeEditarSeguimiento || form.etapa !== "calidad" || revGuardando) return;
+    const d = revDraft || initRevDraft();
+    const ped = pedidoPorTalla(form), pend = pendientePorTalla(form);
+    const pedTot = sumaPT(ped);
+    const rerev = pedTot > 0 && sumaPT(pend) === 0;
+    const tope = rerev ? ped : pend;
+    const piezas = {}; const excede = [];
+    Object.entries(d.piezas || {}).forEach(([i, ts]) => Object.entries(ts || {}).forEach(([t, v]) => {
+      const q = parseInt(v) || 0;
+      if (q <= 0) return;
+      const max = (tope[i] || {})[t] || 0;
+      if (q > max) excede.push(t + " de " + (((form.prendas || [])[i] || {}).descripcion || ("prenda " + (Number(i) + 1))) + " (máximo " + max + ")");
+      (piezas[i] = piezas[i] || {})[t] = q;
+    }));
+    const total = sumaPT(piezas);
+    if (excede.length) { alert("Capturaste más piezas de las que " + (rerev ? "tiene el pedido" : "faltan") + ":\n• " + excede.join("\n• ") + "\n\nCorrige las cantidades."); return; }
+    if (pedTot > 0 && total === 0) { alert("Captura cuántas piezas llegaron."); return; }
+    if (!String(d.entrega || "").trim()) { alert("Indica quién lo entrega (bordador o maquila)."); return; }
+    if (!d.resultado) { alert("Indica el resultado: aceptado o rechazado."); return; }
+    if (d.resultado === "aceptado" && !(d.conteo && d.tallas && d.bordado)) { alert("Para aceptar y liberar marca las tres casillas: conteo, tallas y bordado contra el PDF."); return; }
+    const legado = !!d.cierraLegado && !!form.entregaParcial && !entregasAceptadas(form).length && !rerev;
+    const faltanDesp = (rerev || legado) ? 0 : sumaPT(restarPT(pend, piezas));
+    const completa = rerev || legado || faltanDesp === 0;
+    const tipo = rerev ? "rerevision" : completa ? "total" : "parcial";
+    const n = (form.entregasCalidad || []).length + 1;
+    let msg;
+    if (d.resultado === "rechazado") msg = "Se registrará la entrega " + n + " como RECHAZADA (" + total + " pzs) y se abrirá el registro de Retrabajo.\n\n¿Confirmas?";
+    else if (completa) msg = "Entrega " + n + ": " + total + " pzs aceptadas" + (rerev ? " (nueva revisión)" : "") + ".\n\nCon esto el pedido queda COMPLETO y la orden #" + form.numero + " pasa a LIBERADO.\n\n¿Confirmas?";
+    else msg = "Entrega " + n + ": " + total + " pzs aceptadas.\n\nEs PARCIAL: quedan " + faltanDesp + " pzs por recibir.\nLa orden #" + form.numero + " pasa a EN ESPERA DE FALTANTE (sigue abierta) y se le pregunta al vendedor si se envía el parcial.\n\n¿Confirmas?";
+    if (!window.confirm(msg)) return;
+    const ahora = new Date().toISOString();
+    const nombre = usuario?.displayName || usuario?.email || "Usuario";
+    const lote = {
+      n, fecha: ahora, por: usuario?.email || "", porNombre: nombre,
+      entrega: String(d.entrega).trim().slice(0, 80), piezas, total,
+      conteo: !!d.conteo, tallas: !!d.tallas, bordado: !!d.bordado,
+      resultado: d.resultado, tipo, faltanDespues: d.resultado === "aceptado" ? faltanDesp : sumaPT(pend),
+      cierraLegado: legado, nota: String(d.nota || "").trim().slice(0, 500),
+    };
+    let f = { ...form, entregasCalidad: [...(form.entregasCalidad || []), lote] };
+    setRevGuardando(true);
+    try {
+      if (d.resultado === "rechazado") {
+        f = { ...f, historial: [...(f.historial || []), { etapa: f.etapa, fecha: ahora, nota: "Entrega " + n + " rechazada en calidad (" + total + " pzs, entregó " + lote.entrega + ")", por: usuario?.email || "" }] };
+        setForm(f); setRevDraft(null);
+        await onSave(f);
+        abrirAltaRetrabajo(true, { detecto: "calidad" });
+        return;
+      }
+      const destino = completa ? "liberado" : "espera";
+      if (destino === "espera") f.entregaParcial = true;
+      f = { ...f, ...patchCambioEtapaParcial(f, destino, usuario, ""), etapa: destino };
+      if (destino === "liberado") f.liberacion = { ...(form.liberacion || {}), conteo:true, tallas:true, bordado:true, nota: lote.nota, liberadoPor: usuario?.email || "", liberadoPorNombre: nombre, fecha: ahora };
+      f.historial = [...(f.historial || []), { etapa: destino, fecha: ahora, por: usuario?.email || "",
+        nota: destino === "liberado"
+          ? "Movida a \"Liberado\" · Entrega " + n + " (" + total + " pzs) aceptada · Liberó: " + nombre
+          : "Parcial liberado · Entrega " + n + " (" + total + " pzs) aceptada · faltan " + faltanDesp + " pzs · Liberó: " + nombre }];
+      setForm(f); setRevDraft(null);
+      await onSave(f);
+    } catch (e) { alert("No se pudo guardar: " + ((e && e.message) || e)); }
+    finally { setRevGuardando(false); }
   };
   const agregarCambioCliente = async () => {
     if (!puedeEditar) return;
@@ -2169,10 +2297,10 @@ const cambiarEtapa = id => {
     const transicionesPermitidas = {
       "nueva":     ["esperaPrendas", "bordado", "cancelada"],
       "esperaPrendas": ["bordado", "cancelada"],
-      "bordado":   ["calidad", "espera", "cancelada"],
+      "bordado":   ["calidad", "cancelada"],
       "calidad":   ["liberado", "espera", "retrabajo", "cancelada"],
       "liberado":  ["entregada", "retrabajo", "espera", "cancelada"],
-      "espera":    ["bordado", "cancelada"],
+      "espera":    ["calidad", "bordado", "cancelada"],
       "entregada": ["retrabajo"],
       "retrabajo": ["calidad"],
       "cancelada": ["nueva", "bordado", "calidad"],
@@ -2227,11 +2355,16 @@ if (id === "entregada" && form.etapa === "bordado") {
       const pe = ponchadoEstado(form);
       if (pe.pendiente && !window.confirm("🪡 Esta orden requiere PONCHADO NUEVO (" + pe.nuevos.map(p => p.label).join(", ") + ") y todavía no está marcado como recibido.\n\n¿Mover a En bordado de todos modos?")) return;
     }
-    // Gate de liberación (ISO): no se puede liberar sin el checklist completo.
+    // Gate de liberación (ISO): desde Control Calidad solo se libera —total o parcial— registrando
+    // la revisión de lo recibido (piezas por talla, conteo, tallas y bordado contra el PDF).
+    if (form.etapa === "calidad" && (id === "liberado" || id === "espera")) {
+      alert("Para liberar " + (id === "espera" ? "un parcial" : "la orden") + " registra la REVISIÓN DE LO RECIBIDO aquí abajo, en esta pestaña de Seguimiento: captura las piezas que llegaron por talla, marca conteo, tallas y bordado, y elige Aceptado.\n\nLa app la manda sola a Liberado (si completa el pedido) o a En espera de faltante (si es parcial).");
+      return;
+    }
     if (id === "liberado") {
       const L = form.liberacion || {};
       if (!(L.conteo && L.tallas && L.bordado)) {
-        alert("Para LIBERAR la orden primero completa el checklist de liberación (conteo, tallas y bordado contra el PDF) en esta misma pestaña de Seguimiento.");
+        alert("Para LIBERAR la orden primero completa la revisión de calidad en esta misma pestaña de Seguimiento.");
         return;
       }
     }
@@ -2537,9 +2670,13 @@ await setDoc(doc(db, "solicitudesFirma", token), {
           [btn("Esperar a tener completo", "#5c8fe0", () => responder("esperaPrendas", "esperar", "esperar a tener las prendas completas")),
            btn("Bordar el parcial (entrega parcial)", "#e0a53a", () => { if (window.confirm("Se avisará a Seguimiento para mandar a bordar el PARCIAL y hacer una entrega parcial. ¿Confirmas?")) responder("esperaPrendas", "parcial", "bordar el parcial para entrega parcial"); })]
         );
+        const ultAcept = entregasAceptadas(form).filter(e => e.tipo === "parcial").slice(-1)[0];
+        const avP = avanceEntregas(form);
         return caja(
-          "📦 El parcial está listo: ¿procedemos con el envío?",
-          "La orden sigue incompleta por falta de prendas; lo bordado ya se puede entregar.",
+          "📦 Parcial liberado por calidad: ¿procedemos con el envío?",
+          ultAcept
+            ? "Entrega " + ultAcept.n + ": " + ultAcept.total + " pzs revisadas y liberadas (" + textoPT(form, ultAcept.piezas) + "). La orden sigue abierta: faltan " + avP.faltan + " pzs."
+            : "La orden sigue incompleta; lo ya revisado se puede entregar.",
           envp.decision === "enviar" ? "Vendedor: sí, enviar el parcial" + quien(envp)
             : envp.decision === "esperar" ? "Vendedor: no enviar todavía, esperar a completar" + quien(envp) : "",
           [btn("Sí, enviar el parcial", "#16a34a", () => responder("envioParcial", "enviar", "sí, enviar el parcial")),
@@ -2994,78 +3131,139 @@ await setDoc(doc(db, "solicitudesFirma", token), {
               ))}
             </div>
 
-            {(form.etapa === "calidad" || form.etapa === "liberado") && (() => {
-              const L = form.liberacion || {};
-              const bloqueado = form.etapa === "liberado" || !puedeEditarSeguimiento;
-              const setL = (k, v) => setForm(p => ({ ...p, liberacion: { ...(p.liberacion || {}), [k]: v } }));
-              const chk = (k, label) => (
-                <label style={{display:"flex", alignItems:"center", gap:10, padding:"8px 0", fontSize:13, color: L[k] ? C.success : C.text, cursor: bloqueado ? "default" : "pointer"}}>
-                  <input type="checkbox" disabled={bloqueado} checked={!!L[k]} onChange={e => setL(k, e.target.checked)} style={{width:18, height:18, accentColor:"#16a34a"}}/>
+            {/* ── Revisión de lo recibido (ISO): cada entrega del bordador/maquila, parcial o total ── */}
+            {(form.etapa === "calidad" || (form.entregasCalidad || []).length > 0) && (() => {
+              const entregas = form.entregasCalidad || [];
+              const ped = pedidoPorTalla(form), pend = pendientePorTalla(form);
+              const pedTot = sumaPT(ped), pendTot = sumaPT(pend);
+              const rerev = pedTot > 0 && pendTot === 0;
+              const d = revDraft || initRevDraft();
+              const tope = rerev ? ped : pend;
+              const setD = (patch) => setRevDraft(x => ({ ...(x || initRevDraft()), ...patch }));
+              const setQ = (i, t, v) => setRevDraft(x => { const b = x || initRevDraft(); return { ...b, piezas: { ...b.piezas, [i]: { ...(b.piezas[i] || {}), [t]: v.replace(/[^0-9]/g, "").slice(0, 5) } } }; });
+              const llego = {}; Object.entries(d.piezas || {}).forEach(([i, ts]) => Object.entries(ts || {}).forEach(([t, v]) => { const q = parseInt(v) || 0; if (q > 0) (llego[i] = llego[i] || {})[t] = q; }));
+              const llegoTot = sumaPT(llego);
+              const faltDesp = rerev || d.cierraLegado ? 0 : sumaPT(restarPT(pend, llego));
+              const completa = rerev || d.cierraLegado || faltDesp === 0;
+              const puedeLegado = !!form.entregaParcial && !entregasAceptadas(form).length && !rerev;
+              const editable = form.etapa === "calidad" && puedeEditarSeguimiento;
+              const inpS3 = {width:"100%", boxSizing:"border-box", border:"1px solid "+C.border, borderRadius:8, background:C.surface, color:C.text, padding:"9px 11px", fontSize:13, fontFamily:"inherit"};
+              const chip3 = (activo, color) => ({border:"1px solid "+(activo?color:C.border), borderRadius:20, background:activo?color:C.surface, color:activo?"#fff":C.text, padding:"8px 14px", fontSize:12.5, fontWeight:800, cursor:"pointer", fontFamily:"inherit"});
+              const chk3 = (k, label) => (
+                <label style={{display:"flex", alignItems:"center", gap:10, padding:"6px 0", fontSize:13, color: d[k] ? C.success : C.text, cursor:"pointer"}}>
+                  <input type="checkbox" checked={!!d[k]} onChange={e => setD({ [k]: e.target.checked })} style={{width:18, height:18, accentColor:"#16a34a"}}/>
                   {label}
                 </label>
               );
+              const tipoLbl = (e) => e.resultado === "rechazado" ? "no se liberó" : e.tipo === "rerevision" ? "Nueva revisión (después de retrabajo)" : e.tipo === "total" ? (e.n > 1 ? "Entrega final" : "Entrega completa") : "Entrega parcial";
+              const btnLbl = d.resultado === "rechazado" ? "✗ Registrar rechazo y mandar a Retrabajo"
+                : completa ? "✅ Liberar → Liberado" : "✅ Liberar parcial → En espera de faltante";
+              const btnCol = d.resultado === "rechazado" ? "#c0392b" : "#16a34a";
               return (
                 <div style={{marginTop:20, background:"#0f2417", border:"1px solid #16a34a55", borderRadius:12, padding:"14px 16px"}}>
-                  <div style={{fontSize:13, fontWeight:800, color:"#e8eaf0", marginBottom:4}}>✅ Liberación de calidad (ISO)</div>
-                  <div style={{fontSize:11.5, color:C.muted, marginBottom:10}}>Verifica contra el PDF autorizado antes de liberar para remisión. No se puede entregar sin liberar.</div>
-                  {chk("conteo", "Conteo de piezas correcto")}
-                  {chk("tallas", "Tallas correctas")}
-                  {chk("bordado", "Bordado correcto (contra PDF autorizado)")}
-                  <textarea value={L.nota || ""} disabled={bloqueado} onChange={e => setL("nota", e.target.value.slice(0, 500))} rows={2} placeholder="Observaciones de liberación (opcional)"
-                    style={{width:"100%", boxSizing:"border-box", marginTop:8, border:"1px solid "+C.border, borderRadius:8, background:C.surface, color:C.text, padding:"8px 10px", fontSize:13, fontFamily:"inherit", resize:"vertical", opacity: bloqueado ? 0.7 : 1}}/>
-                  {form.etapa === "liberado" ? (
-                    <div style={{marginTop:10, fontSize:12.5, color:C.success, fontWeight:700}}>🔒 Liberada por {L.liberadoPorNombre || L.liberadoPor || "—"} · {L.fecha ? new Date(L.fecha).toLocaleString("es-MX") : "—"}</div>
-                  ) : (
-                    <div style={{marginTop:10, fontSize:11.5, color:C.muted}}>Cuando las tres casillas estén marcadas, pulsa el botón <b style={{color:"#16a34a"}}>Liberado</b> de arriba para liberar la orden (quedará registrado tu nombre y la fecha).</div>
+                  <div style={{fontSize:13, fontWeight:800, color:"#e8eaf0", marginBottom:4}}>🔎 Revisión de lo recibido (ISO)</div>
+                  <div style={{fontSize:11.5, color:C.muted, marginBottom:8}}>Cada vez que llega trabajo del bordador o la maquila —parcial o completo— se revisa aquí contra el PDF autorizado. Queda con tu nombre y fecha; no se borra.</div>
+                  {pedTot > 0 && (
+                    <div style={{fontSize:12.5, color:C.text, marginBottom:8}}>
+                      Pedido: <b>{pedTot}</b> pzs · Liberado: <b style={{color:C.success}}>{pedTot - pendTot}</b> · Faltan: <b style={{color: pendTot ? "#e0a53a" : C.success}}>{pendTot}</b>
+                      {pendTot > 0 && entregasAceptadas(form).length > 0 && <div style={{fontSize:11.5, color:C.muted, marginTop:2}}>Falta: {textoPT(form, pend)}</div>}
+                    </div>
+                  )}
+                  {entregas.map((e, k) => (
+                    <div key={k} style={{borderTop:"1px solid "+C.border, padding:"9px 0", fontSize:12.5}}>
+                      <div style={{display:"flex", gap:8, flexWrap:"wrap", alignItems:"center"}}>
+                        <b style={{color:C.text}}>Entrega {e.n || k + 1}</b>
+                        <span style={{fontWeight:800, color: e.resultado === "rechazado" ? "#c0392b" : "#4caf7d"}}>{e.resultado === "rechazado" ? "✗ Rechazada" : "✓ Aceptada"}</span>
+                        <span style={{color:C.muted}}>· {tipoLbl(e)} · {e.total || 0} pzs · entregó {e.entrega || "—"}</span>
+                      </div>
+                      {e.total > 0 && <div style={{color:C.muted, fontSize:11.5, marginTop:3}}>{textoPT(form, e.piezas)}</div>}
+                      <div style={{color:C.muted, fontSize:11.5, marginTop:2}}>Conteo: {e.conteo ? "✓" : "—"} · Tallas: {e.tallas ? "✓" : "—"} · Bordado: {e.bordado ? "✓" : "—"}{e.resultado === "aceptado" && e.tipo === "parcial" ? " · quedaron " + (e.faltanDespues || 0) + " pzs por recibir" : ""}{e.cierraLegado ? " · completó un parcial anterior al registro" : ""}</div>
+                      {e.nota && <div style={{color:C.text, marginTop:2, fontSize:12}}>{e.nota}</div>}
+                      <div style={{color:C.muted, fontSize:11, marginTop:3}}>Revisó: {e.porNombre || e.por} · {e.fecha ? new Date(e.fecha).toLocaleString("es-MX") : ""}</div>
+                    </div>
+                  ))}
+                  {form.etapa === "calidad" && !puedeEditarSeguimiento && <div style={{fontSize:12, color:C.muted, marginTop:6}}>Seguimiento registra la revisión de lo recibido.</div>}
+                  {editable && (
+                    <div style={{marginTop:10, borderTop:"1px dashed "+C.border, paddingTop:12, display:"flex", flexDirection:"column", gap:8}}>
+                      <div style={{fontSize:12.5, fontWeight:800, color:C.text}}>Registrar entrega {entregas.length + 1}</div>
+                      {rerev && <div style={{fontSize:12, color:"#e0a53a"}}>Todo el pedido ya se había liberado. Esta es una nueva revisión (por ejemplo, después de un retrabajo): captura las piezas que revisaste.</div>}
+                      <input value={d.entrega} onChange={e => setD({ entrega: e.target.value.slice(0, 80) })} placeholder="¿Quién lo entrega? (bordador o maquila) *" style={inpS3}/>
+                      {pedTot === 0
+                        ? <div style={{fontSize:12, color:C.muted}}>La orden no tiene piezas capturadas por talla; se revisa como entrega completa.</div>
+                        : (
+                          <div>
+                            <div style={{fontSize:11, color:C.muted, marginBottom:4}}>Piezas que llegaron ahora (ya viene lleno con lo {rerev ? "del pedido" : "que falta"}; corrige lo que no llegó)</div>
+                            {Object.entries(tope).map(([i, ts]) => {
+                              const p = (form.prendas || [])[i] || {};
+                              return (
+                                <div key={i} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:8, padding:"8px 10px", marginBottom:6}}>
+                                  <div style={{fontSize:12.5, fontWeight:800, color:C.text, marginBottom:4}}>{(p.descripcion || "").trim() || ("Prenda " + (Number(i) + 1))}</div>
+                                  {Object.entries(ts).map(([t, max]) => {
+                                    const lib = ((ped[i] || {})[t] || 0) - ((pend[i] || {})[t] || 0);
+                                    return (
+                                      <div key={t} style={{display:"flex", alignItems:"center", gap:8, padding:"3px 0", fontSize:12.5}}>
+                                        <b style={{minWidth:44, color:C.text}}>{t}</b>
+                                        <span style={{flex:1, color:C.muted, fontSize:11.5}}>pedido {(ped[i] || {})[t] || 0}{lib > 0 && !rerev ? " · liberado " + lib : ""}{rerev ? "" : " · falta " + max}</span>
+                                        <input inputMode="numeric" value={(d.piezas[i] || {})[t] ?? ""} onChange={e => setQ(i, t, e.target.value)}
+                                          style={{width:64, textAlign:"center", border:"1px solid "+(((parseInt((d.piezas[i] || {})[t]) || 0) > max) ? C.danger : C.border), borderRadius:7, background:C.card, color:C.text, padding:"6px 4px", fontSize:13.5, fontWeight:800, fontFamily:"inherit"}}/>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })}
+                            <div style={{fontSize:12.5, fontWeight:800, color: completa ? C.success : "#e0a53a", marginTop:4}}>
+                              Llegaron {llegoTot} pzs → {rerev ? "nueva revisión del pedido completo" : completa ? "completa el pedido" : "PARCIAL: quedarían " + faltDesp + " pzs por recibir"}
+                            </div>
+                            {puedeLegado && (
+                              <label style={{display:"flex", alignItems:"flex-start", gap:8, fontSize:12, color:C.text, marginTop:6, cursor:"pointer"}}>
+                                <input type="checkbox" checked={!!d.cierraLegado} onChange={e => setD({ cierraLegado: e.target.checked })} style={{width:16, height:16, marginTop:1}}/>
+                                <span>Esta orden ya tuvo un parcial antes de este registro y <b>lo que llegó ahora completa el pedido</b>.</span>
+                              </label>
+                            )}
+                          </div>
+                        )}
+                      <div>{chk3("conteo", "Conteo de piezas correcto")}{chk3("tallas", "Tallas correctas")}{chk3("bordado", "Bordado correcto (contra PDF autorizado)")}</div>
+                      <div style={{fontSize:11, color:C.muted}}>Resultado *</div>
+                      <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
+                        {[["aceptado", "Aceptado", "#4caf7d"], ["rechazado", "Rechazado", "#c0392b"]].map(([v, l, c]) => (
+                          <button key={v} onClick={() => setD({ resultado: v })} style={chip3(d.resultado === v, c)}>{l}</button>
+                        ))}
+                      </div>
+                      <textarea value={d.nota} onChange={e => setD({ nota: e.target.value.slice(0, 500) })} rows={2} placeholder="Observaciones (opcional)" style={{...inpS3, resize:"vertical"}}/>
+                      {d.resultado && (
+                        <button onClick={registrarEntrega} disabled={revGuardando} style={{alignSelf:"flex-start", border:"none", borderRadius:9, background:btnCol, color:"#fff", padding:"12px 18px", fontSize:13.5, fontWeight:800, cursor:"pointer", fontFamily:"inherit", opacity: revGuardando ? 0.6 : 1}}>{revGuardando ? "Guardando…" : btnLbl}</button>
+                      )}
+                    </div>
                   )}
                 </div>
               );
             })()}
 
-            {(() => {
-              const inpS2 = {width:"100%", boxSizing:"border-box", border:"1px solid "+C.border, borderRadius:8, background:C.surface, color:C.text, padding:"9px 11px", fontSize:13, fontFamily:"inherit"};
-              const chip2 = (activo, color) => ({border:"1px solid "+(activo?color:C.border), borderRadius:20, background:activo?color:C.surface, color:activo?"#fff":C.text, padding:"8px 14px", fontSize:12.5, fontWeight:800, cursor:"pointer", fontFamily:"inherit"});
-              const chkR = (k, label) => (
-                <label style={{display:"flex", alignItems:"center", gap:10, padding:"6px 0", fontSize:13, color: rcDraft[k] ? C.success : C.text, cursor:"pointer"}}>
-                  <input type="checkbox" checked={!!rcDraft[k]} onChange={e=>setRcDraft(d=>({...d, [k]:e.target.checked}))} style={{width:18, height:18, accentColor:"#f5a623"}}/>
-                  {label}
-                </label>
-              );
-              return (
+            {/* Liberación registrada con el formato anterior (órdenes liberadas antes de la revisión por entregas) */}
+            {form.etapa === "liberado" && !(form.entregasCalidad || []).length && (form.liberacion || {}).liberadoPorNombre && (
+              <div style={{marginTop:20, background:"#0f2417", border:"1px solid #16a34a55", borderRadius:12, padding:"14px 16px", fontSize:12.5, color:C.success, fontWeight:700}}>
+                ✅ Liberación de calidad (ISO) · 🔒 Liberada por {form.liberacion.liberadoPorNombre} · {form.liberacion.fecha ? new Date(form.liberacion.fecha).toLocaleString("es-MX") : "—"}
+              </div>
+            )}
+
+            {/* Recepciones registradas con el formato anterior: solo historial */}
+            {(form.recepcionesMaquila || []).length > 0 && (
               <div style={{marginTop:20, background:C.card, border:"1px solid "+C.border, borderRadius:12, padding:"14px 16px"}}>
-                <div style={{fontSize:13, fontWeight:800, color:C.text, marginBottom:4}}>📦 Recepción de maquila / proveedor (ISO)</div>
-                <div style={{fontSize:11.5, color:C.muted, marginBottom:10}}>Al recibir producto de un proveedor o maquila, revisa conteo, tallas y calidad, y registra si se acepta o rechaza. Queda con tu nombre y fecha; no se borra.</div>
+                <div style={{fontSize:13, fontWeight:800, color:C.text, marginBottom:4}}>📦 Recepción de maquila / proveedor (registro anterior)</div>
                 {(form.recepcionesMaquila || []).map((r, i) => (
                   <div key={i} style={{borderTop:"1px solid "+C.border, padding:"9px 0", fontSize:12.5}}>
                     <div style={{display:"flex", gap:8, flexWrap:"wrap", alignItems:"center"}}>
                       <span style={{fontWeight:800, color: r.resultado==="rechazado"?"#c0392b":"#4caf7d"}}>{r.resultado==="rechazado"?"✗ Rechazado":"✓ Aceptado"}</span>
                       <span style={{color:C.muted}}>· {r.proveedor}</span>
                     </div>
-                    <div style={{color:C.muted, fontSize:11.5, marginTop:3}}>
-                      Conteo: {r.conteo?"✓":"—"} · Tallas: {r.tallas?"✓":"—"} · Calidad: {r.calidad?"✓":"—"}
-                    </div>
+                    <div style={{color:C.muted, fontSize:11.5, marginTop:3}}>Conteo: {r.conteo?"✓":"—"} · Tallas: {r.tallas?"✓":"—"} · Calidad: {r.calidad?"✓":"—"}</div>
                     {r.nota && <div style={{color:C.text, marginTop:2, fontSize:12}}>{r.nota}</div>}
                     <div style={{color:C.muted, fontSize:11, marginTop:3}}>Registró: {r.registradoPorNombre || r.registradoPor} · {r.fecha ? new Date(r.fecha).toLocaleString("es-MX") : ""}</div>
                   </div>
                 ))}
-                {puedeEditarSeguimiento && (
-                  <div style={{marginTop:12, borderTop:"1px dashed "+C.border, paddingTop:12, display:"flex", flexDirection:"column", gap:8}}>
-                    <input value={rcDraft.proveedor} onChange={e=>setRcDraft(d=>({...d, proveedor:e.target.value}))} placeholder="Proveedor / maquila *" style={inpS2}/>
-                    <div>{chkR("conteo","Conteo correcto")}{chkR("tallas","Tallas correctas")}{chkR("calidad","Calidad correcta")}</div>
-                    <div style={{fontSize:11, color:C.muted}}>Resultado *</div>
-                    <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
-                      {[["aceptado","Aceptado","#4caf7d"],["rechazado","Rechazado","#c0392b"]].map(([v,l,c])=>(
-                        <button key={v} onClick={()=>setRcDraft(d=>({...d, resultado:v}))} style={chip2(rcDraft.resultado===v, c)}>{l}</button>
-                      ))}
-                    </div>
-                    <textarea value={rcDraft.nota} onChange={e=>setRcDraft(d=>({...d, nota:e.target.value.slice(0,500)}))} rows={2} placeholder="Nota (opcional)" style={{...inpS2, resize:"vertical"}}/>
-                    <button onClick={agregarRecepcion} style={{alignSelf:"flex-start", border:"none", borderRadius:9, background:"#f5a623", color:"#1a1d27", padding:"11px 18px", fontSize:13, fontWeight:800, cursor:"pointer", fontFamily:"inherit"}}>Registrar recepción</button>
-                  </div>
-                )}
               </div>
-              );
-            })()}
-
+            )}
             {(form.etapa === "retrabajo" || (form.retrabajos || []).length > 0) && (() => {
               const inpS = {width:"100%", boxSizing:"border-box", marginTop:8, border:"1px solid "+C.border, borderRadius:8, background:C.surface, color:C.text, padding:"9px 11px", fontSize:13, fontFamily:"inherit", outline:"none"};
               const chip = (activo, color) => ({border:"1px solid "+(activo?color:C.border), borderRadius:20, background:activo?color:C.surface, color:activo?"#fff":C.text, padding:"8px 14px", fontSize:12.5, fontWeight:800, cursor:"pointer", fontFamily:"inherit"});
@@ -4153,8 +4351,8 @@ const KANBAN_COLS = [
   {id:"esperaPrendas", label:"Esperando prendas", color:"#b7791f"},
   {id:"bordado",   label:"En Bordado",      color:"#5c8fe0"},
   {id:"calidad",   label:"Control Calidad", color:"#f5a623"},
-  {id:"liberado",  label:"Liberado",        color:"#16a34a"},
   {id:"espera",    label:"En espera de faltante", color:"#2fa19b"},
+  {id:"liberado",  label:"Liberado",        color:"#16a34a"},
   {id:"retrabajo", label:"Retrabajo",       color:"#8e44ad"},
   {id:"entregada", label:"Entregada",       color:"#4caf7d"},
 ];
@@ -4163,10 +4361,10 @@ const KANBAN_COLS = [
 const KANBAN_TRANS = {
   nueva:     ["esperaPrendas", "bordado"],
   esperaPrendas: ["bordado"],
-  bordado:   ["calidad", "espera"],
-  calidad:   ["espera", "retrabajo"],
+  bordado:   ["calidad"],
+  calidad:   ["retrabajo"],          // a Liberado o En espera de faltante solo con la revisión de lo recibido (desde la orden)
   liberado:  ["entregada", "retrabajo", "espera"],
-  espera:    ["bordado"],
+  espera:    ["calidad", "bordado"],
   entregada: ["retrabajo"],
   retrabajo: ["calidad"],
 };
@@ -12511,7 +12709,11 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
           cliente: orden.cliente || "",
           fletera: "", guia: "",
           destinatario: { nombre: orden.cliente || "", direccion: "", contacto: "", telefono: "" },
-          paquetes: [{ contenido: resumenPrendasOrden(orden) }],
+          paquetes: [{ contenido: (() => {
+            // En espera de faltante solo se envía lo ya liberado: la última entrega parcial aceptada.
+            const ult = orden.etapa === "espera" ? entregasAceptadas(orden).filter(e => e.tipo === "parcial").slice(-1)[0] : null;
+            return ult ? ("Parcial (entrega " + ult.n + "): " + textoPT(orden, ult.piezas)) : resumenPrendasOrden(orden);
+          })() }],
         });
       }
       setVista("paqueteria");
@@ -12646,7 +12848,7 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
   // ── Permissions helpers ───────────────────────────────────────────────────
   const moverEtapaKanban = async (orden, nuevaEtapa) => {
     const permitidas = KANBAN_TRANS[orden.etapa] || [];
-    if (nuevaEtapa === "liberado") { alert("La liberación se hace DESDE la orden, con su checklist de calidad (conteo, tallas y bordado contra el PDF). Abre la orden y libérala en la pestaña de Seguimiento."); return; }
+    if (nuevaEtapa === "liberado" || (orden.etapa === "calidad" && nuevaEtapa === "espera")) { alert("La liberación (total o parcial) se hace DESDE la orden, con la revisión de lo recibido: piezas por talla, conteo, tallas y bordado contra el PDF. Abre la orden y regístrala en la pestaña de Seguimiento."); return; }
     if (!permitidas.includes(nuevaEtapa)) { alert("Movimiento no permitido."); return; }
     let faltanPrendas = "";
     if (nuevaEtapa === "esperaPrendas") {
@@ -12873,7 +13075,8 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
         `La orden ${num} no tiene las prendas completas (faltan: ${(f.esperaPrendas || {}).faltan || "—"}). ¿Esperamos a tenerlas completas o bordamos el parcial? Responde en la orden.`, f.id);
     if (anterior.etapa !== "espera" && f.etapa === "espera" && f.entregaParcial && alVendedor)
       avisarUsuario(f.creadoPor, "📦 Parcial listo para entregar",
-        `El parcial de la orden ${num} ya está listo. ¿Procedemos con el envío del parcial? Responde en la orden.`, f.id);
+        (() => { const av = avanceEntregas(f); const u = entregasAceptadas(f).filter(e => e.tipo === "parcial").slice(-1)[0];
+          return `El parcial de la orden ${num} ya pasó calidad` + (u ? ` (${u.total} pzs; faltan ${av.faltan})` : "") + `. ¿Procedemos con el envío del parcial? Responde en la orden.`; })(), f.id);
     const dA = (anterior.esperaPrendas || {}).decision, dN = (f.esperaPrendas || {}).decision;
     if (dN === "parcial" && dA !== "parcial")
       segs.forEach(em => avisarUsuario(em, "🧵 Bordar el parcial",
@@ -12949,7 +13152,7 @@ if (anterior) {
   // Se ignoran los campos que llevan su PROPIA bitácara sellada (liberación, retrabajos,
   // revisión, cambios del cliente, recepción, avisos) para no duplicar ni ensuciar el log.
   const camposIgnorar = ['historial', 'posiciones', 'id', 'creadoPor', 'creadoPorNombre', 'prendas', 'seguimientoToken',
-    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'recepcionesMaquila', 'avisosEnviados', 'avisoRecibido', 'ponchado', 'reprogramaciones', 'esperaPrendas', 'esperaPrendasHist', 'envioParcial', 'entregaParcial'];
+    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'recepcionesMaquila', 'entregasCalidad', 'avisosEnviados', 'avisoRecibido', 'ponchado', 'reprogramaciones', 'esperaPrendas', 'esperaPrendasHist', 'envioParcial', 'entregaParcial'];
   const cambios = [];
   const camposLegibles = {
     cliente: 'Cliente', etapa: 'Etapa', bordador: 'Bordador',
@@ -13065,6 +13268,7 @@ Object.keys(form).forEach(campo => {
     copia.revisionPedido = { capacidad:false, insumos:false, fecha:false, nota:"", revisadoPor:"", revisadoPorNombre:"", fechaRev:"" };
     copia.cambiosCliente = [];
     copia.recepcionesMaquila = [];
+    copia.entregasCalidad = [];
     copia.mermas = [];
     delete copia.avisosEnviados;
     delete copia.avisoRecibido;

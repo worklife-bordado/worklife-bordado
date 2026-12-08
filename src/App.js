@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, Component } from "react";
+import { useState, useRef, useEffect, useMemo, Component } from "react";
 
 // ── Firebase ──────────────────────────────────────────────────────────────────
 // INSTRUCCIONES: reemplaza estos valores con los de tu proyecto Firebase
@@ -924,6 +924,26 @@ async function buildPdfHtml(orden) {
   }
   const libre = HOJA_PX - ocupado - 30;   // título de la sección, márgenes y holgura
   return libre >= MIN_VIZ ? armar("1p", libre) : armar("2p", VIZ_HOJA2);
+}
+
+// Nombre de cliente normalizado para agrupar (sin acentos, mayúsculas ni espacios de más).
+function normCliente(t){ return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9ñ&]+/g, " ").trim(); }
+// Clientes ya usados en órdenes, con el correo más reciente que se capturó para cada uno.
+function clientesDeOrdenes(ordenes, excluirId){
+  const m = new Map();
+  (ordenes || []).forEach(o => {
+    if (!o || o.id === excluirId) return;
+    const nombre = String(o.cliente || "").trim(); const k = normCliente(nombre);
+    if (!k) return;
+    const f = String(o.fecha || o.creadoEl || "");
+    const correo = String(o.correoCliente || "").trim();
+    const c = m.get(k) || { nombre, correo: "", fCorreo: "", fNombre: "", n: 0 };
+    c.n++;
+    if (f >= c.fNombre) { c.nombre = nombre; c.fNombre = f; }
+    if (correo && /^\S+@\S+\.\S+$/.test(correo) && f >= c.fCorreo) { c.correo = correo; c.fCorreo = f; }
+    m.set(k, c);
+  });
+  return [...m.entries()].map(([k, c]) => ({ k, nombre: c.nombre, correo: c.correo, n: c.n, f: c.fNombre }));
 }
 
 // ── UI helpers ────────────────────────────────────────────────────────────────
@@ -2022,6 +2042,14 @@ function Detalle({ orden, usuario, rol, puedeEditar, puedeEditarSeguimiento, onS
     setSubiendoPonch("");
   };
   const [logoFoco, setLogoFoco] = useState(null);
+  const [cliFoco, setCliFoco] = useState(false);
+  const clientesUsados = useMemo(() => clientesDeOrdenes(ordenes, orden && orden.id), [ordenes, orden && orden.id]);
+  // Elegir un cliente ya usado: pone su nombre y su último correo (se puede corregir a mano).
+  const elegirCliente = (c) => {
+    if (!puedeEditar) return;
+    setForm(f => ({ ...f, cliente: c.nombre, ...(c.correo ? { correoCliente: c.correo, clienteSinCorreo: false } : {}) }));
+    setCliFoco(false);
+  };
   const [historialOrden, setHistorialOrden] = useState([]);
 useEffect(() => {
     if (!orden?.id) return;
@@ -2744,7 +2772,42 @@ await setDoc(doc(db, "solicitudesFirma", token), {
       {tab === "info" && (
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
           <Inp label="Número de Orden" value={form.numero} onChange={() => {}} readOnly/>
-          <Inp label="Cliente" value={form.cliente} onChange={v => upd("cliente", v)}/>
+          <div style={{display:"flex",flexDirection:"column",gap:4,position:"relative"}}>
+            <label style={{fontSize:10,color:C.muted,textTransform:"uppercase",letterSpacing:1}}>Cliente</label>
+            <input value={form.cliente||""} onChange={e => { upd("cliente", e.target.value); setCliFoco(true); }}
+              onFocus={() => setCliFoco(true)}
+              onBlur={() => setTimeout(() => {
+                setCliFoco(false);
+                if (!puedeEditar) return;
+                // Si escribió el nombre exacto de un cliente ya usado y no hay correo, lo completa.
+                setForm(f => {
+                  const c = clientesUsados.find(x => x.k === normCliente(f.cliente));
+                  return (c && c.correo && !String(f.correoCliente || "").trim() && !f.clienteSinCorreo) ? { ...f, correoCliente: c.correo } : f;
+                });
+              }, 150)}
+              placeholder="Escribe para buscar clientes anteriores…" autoComplete="off"
+              style={{background:C.surface,border:"1px solid "+C.border,borderRadius:6,color:C.text,fontSize:13,padding:"8px 10px",outline:"none",width:"100%"}}/>
+            {cliFoco && puedeEditar && (() => {
+              const q = normCliente(form.cliente);
+              if (!q) return null;
+              const opts = clientesUsados
+                .filter(c => c.k.includes(q) && c.k !== q)
+                .sort((a, b) => (b.k.startsWith(q) - a.k.startsWith(q)) || (b.n - a.n) || a.nombre.localeCompare(b.nombre))
+                .slice(0, 10);
+              if (!opts.length) return null;
+              return (
+                <div style={{position:"absolute",top:"100%",left:0,right:0,zIndex:60,background:C.surface,border:"1px solid "+C.border,borderRadius:8,marginTop:2,maxHeight:260,overflowY:"auto",boxShadow:"0 6px 20px rgba(0,0,0,.45)"}}>
+                  {opts.map(c => (
+                    <div key={c.k} onMouseDown={e => { e.preventDefault(); elegirCliente(c); }}
+                      style={{padding:"8px 10px",cursor:"pointer",borderBottom:"1px solid "+C.border}}>
+                      <div style={{fontSize:13,color:C.text,fontWeight:700}}>{c.nombre}</div>
+                      <div style={{fontSize:11,color:C.muted}}>{c.correo || "sin correo registrado"} · {c.n} {c.n === 1 ? "orden" : "órdenes"}</div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
           <div style={{gridColumn:"1 / -1",display:"flex",flexDirection:"column",gap:4}}>
             <label style={{fontSize:10,color:C.muted,textTransform:"uppercase",letterSpacing:1}}>Correo del cliente {form.clienteSinCorreo ? "(sin correo)" : "*"}</label>
             <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>

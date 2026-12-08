@@ -547,13 +547,15 @@ async function buildPdfHtml(orden) {
     }).join('');
 
     const fg = ASPECTOS_SIL[viewId] || ratio || 1;
-    const maxW = (430 * fg).toFixed(1);      // ancho máx = alto máx (430) × proporción -> tope uniforme
-    const padPct = (100 / fg).toFixed(3);    // alto del marco = ancho / proporción (marco = silueta exacta)
-    return `<div class="viz-cell" style="flex-grow:${fg};max-width:${maxW}px;">
+    // El marco conserva la proporción exacta de la silueta y se ajusta al espacio que haya
+    // (alto y ancho), para que el dibujo nunca tape la tabla de prendas.
+    return `<div class="viz-cell" style="flex-grow:${fg};max-width:calc(var(--vizh) * ${fg});">
   <span class="viz-label">${label}</span>
-  <div class="viz-frame" style="padding-bottom:${padPct}%;">
-    <img class="sil" src="${IMGS[viewId]}" alt="${label}" style="mix-blend-mode:multiply;"/>
-    ${pinDivs}
+  <div class="viz-box">
+    <div class="viz-frame" style="width:min(100cqw, calc(100cqh * ${fg}));height:min(100cqh, calc(100cqw / ${fg}));">
+      <img class="sil" src="${IMGS[viewId]}" alt="${label}" style="mix-blend-mode:multiply;"/>
+      ${pinDivs}
+    </div>
   </div>
 </div>`;
   }
@@ -626,7 +628,9 @@ async function buildPdfHtml(orden) {
     </tr>`;
   }).join("");
 
-  const html = `<!DOCTYPE html>
+  // vizModo: "1p" = todo en una hoja (el dibujo ocupa el espacio libre), "2p" = la visualización pasa a
+  // una segunda hoja (órdenes con muchas prendas), "medir" = sin dibujo, para medir cuánto ocupa lo demás.
+  const armar = (vizModo, vizH) => `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8">
@@ -654,11 +658,6 @@ async function buildPdfHtml(orden) {
       margin: 0 !important;
       padding: 6mm !important;
       box-sizing: border-box !important;
-      height: 279.4mm !important;
-      max-height: 279.4mm !important;
-      overflow: hidden !important;
-      page-break-after: avoid !important;
-      page-break-inside: avoid !important;
     }
   }
   /* The page wrapper fills the body and distributes its children */
@@ -689,7 +688,7 @@ async function buildPdfHtml(orden) {
   .meta-cell .mrow .mval { min-width: 25mm; border-bottom: 1px solid #555; text-align: left; padding-left: 3px; }
 
   /* Main body: left panel + right table */
-  .body-row { display: flex; gap: 3px; margin-top: 3px; min-height: 0; }
+  .body-row { display: flex; gap: 3px; margin-top: 3px; flex-shrink: 0; }
 
   /* Left: garment visualization panel */
   .left-panel { width: 52mm; flex-shrink: 0; border: 1px solid #555; padding: 2px; display: flex; flex-direction: column; }
@@ -710,12 +709,15 @@ async function buildPdfHtml(orden) {
   table.prendas-table th { background: #555; color: #fff; font-size: 7.5px; padding: 2px 3px; text-align: center; border: 1px solid #999; }
 
 /* Visualization section */
-  .viz-section{margin-top:4px;border:1px solid #555;page-break-inside:avoid;flex-shrink:1;flex-grow:1;min-height:0;overflow:hidden;}
+  .viz-section{margin-top:4px;border:1px solid #555;break-inside:avoid;page-break-inside:avoid;flex:none;overflow:hidden;}
+  .viz-section.hoja2{break-before:page;page-break-before:always;margin-top:0;}
+  .viz-hoja2-tit{font-size:11px;font-weight:800;padding:4px 6px;border-bottom:1px solid #ccc;}
   .viz-section .section-title{background:#444;color:#fff;font-size:8px;font-weight:700;text-align:center;padding:3px;letter-spacing:1px;}
-  .viz-inner{display:flex;flex-direction:row;flex-wrap:nowrap;width:100%;height:100%;box-sizing:border-box;padding:4px 6px;gap:4px;align-items:stretch;justify-content:center;}
-  .viz-cell{display:flex;flex-direction:column;align-items:center;flex:1 1 0;min-width:0;overflow:visible;}
-  .viz-cell .viz-label{font-size:6px;color:#555;font-weight:700;text-transform:uppercase;letter-spacing:.3px;margin-bottom:2px;white-space:nowrap;}
-  .viz-cell .viz-frame{position:relative;line-height:0;width:100%;height:0;margin:0 auto;}
+  .viz-inner{display:flex;flex-direction:row;flex-wrap:nowrap;width:100%;box-sizing:border-box;padding:4px 6px;gap:4px;align-items:stretch;justify-content:center;}
+  .viz-cell{display:flex;flex-direction:column;align-items:center;flex:1 1 0;min-width:0;height:100%;}
+  .viz-cell .viz-label{font-size:6px;color:#555;font-weight:700;text-transform:uppercase;letter-spacing:.3px;margin-bottom:2px;white-space:nowrap;flex-shrink:0;}
+  .viz-cell .viz-box{flex:1 1 0;min-height:0;width:100%;container-type:size;display:flex;align-items:flex-start;justify-content:center;}
+  .viz-cell .viz-frame{position:relative;line-height:0;margin:0 auto;}
   .viz-cell .viz-frame img.sil{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;}
 
   /* Footer */
@@ -841,14 +843,8 @@ async function buildPdfHtml(orden) {
     </div>
   </div>
 
-  <!-- VISUALIZACIÓN: solo vistas con bordado -->
-  ${activeViews.length > 0 ? `
-  <div class="viz-section">
-    <div class="section-title">VISUALIZACIÓN</div>
-    <div class="viz-inner">
-      ${activeViews.map(v => vizCell(v.id, v.label, v.ratio, v.logoPct, processedLogos)).join("")}
-    </div>
-  </div>` : ""}
+  <!-- VISUALIZACIÓN (una hoja): ocupa el espacio que deja libre la tabla, sin taparla -->
+  ${vizModo === "1p" ? vizBloque(vizH, false) : ""}
 
   <!-- FOOTER LEGAL -->
   <div class="footer-text">
@@ -871,11 +867,63 @@ async function buildPdfHtml(orden) {
     </div>
   </div>
 
+  <!-- VISUALIZACIÓN (segunda hoja): órdenes con muchas prendas -->
+  ${vizModo === "2p" ? vizBloque(vizH, true) : ""}
+
 </div>
 </body>
 </html>`;
 
-  return html;
+  function vizBloque(vizH, hoja2) {
+    if (!activeViews.length) return "";
+    return `
+  <div class="viz-section${hoja2 ? " hoja2" : ""}">
+    ${hoja2 ? `<div class="viz-hoja2-tit">Autorización de trabajo No. ${orden.numero || ""} · ${String(orden.cliente || "").replace(/</g, "&lt;")} — visualización</div>` : ""}
+    <div class="section-title">VISUALIZACIÓN</div>
+    <div class="viz-inner" style="--vizh:${Math.round(vizH)}px;height:${Math.round(vizH)}px;">
+      ${activeViews.map(v => vizCell(v.id, v.label, v.ratio, v.logoPct, processedLogos)).join("")}
+    </div>
+  </div>`;
+  }
+
+  // Sin vistas con logo: no hay nada que acomodar.
+  if (!activeViews.length) return armar("1p", 0);
+
+  // Mide (en un marco oculto, con el tamaño de la hoja carta) cuánto ocupa todo lo demás y deja al
+  // dibujo SOLO el espacio libre. Si no alcanza para verse bien, la visualización pasa a una segunda hoja.
+  const HOJA_PX = 1056;            // 279.4 mm a 96 dpi
+  const MIN_VIZ = 230;             // alto mínimo para que el dibujo se lea bien (~61 mm)
+  const VIZ_HOJA2 = 900;           // alto del dibujo en la segunda hoja
+  const medirOcupado = (h) => new Promise(res => {
+    if (typeof document === "undefined" || !document.body) return res(null);
+    const ifr = document.createElement("iframe");
+    ifr.setAttribute("aria-hidden", "true");
+    ifr.style.cssText = "position:fixed;left:-12000px;top:0;width:816px;height:1056px;border:0;visibility:hidden;pointer-events:none;";
+    let listo = false;
+    const fin = (v) => { if (listo) return; listo = true; try { ifr.remove(); } catch (e) {} res(v); };
+    ifr.onload = async () => {
+      try {
+        const d = ifr.contentDocument;
+        try { await Promise.race([d.fonts && d.fonts.ready, new Promise(r => setTimeout(r, 1500))]); } catch (e) {}
+        const st = d.createElement("style");
+        st.textContent = "html,body{height:auto!important;min-height:0!important;padding:0!important;margin:0!important;display:block!important}.page{width:215.9mm!important;max-width:215.9mm!important;padding:6mm!important;margin:0!important;flex:none!important;box-sizing:border-box!important}";
+        d.head.appendChild(st);
+        setTimeout(() => { try { fin(d.querySelector(".page").getBoundingClientRect().height); } catch (e) { fin(null); } }, 60);
+      } catch (e) { fin(null); }
+    };
+    setTimeout(() => fin(null), 6000);
+    ifr.srcdoc = h;
+    document.body.appendChild(ifr);
+  });
+  let ocupado = null;
+  try { ocupado = await medirOcupado(armar("medir", 0)); } catch (e) { ocupado = null; }
+  if (ocupado == null) {
+    // Sin poder medir: estimación conservadora por renglones de prendas.
+    const filas = orden.prendas.filter(p => p.descripcion).length;
+    return filas <= 8 ? armar("1p", 300) : armar("2p", VIZ_HOJA2);
+  }
+  const libre = HOJA_PX - ocupado - 30;   // título de la sección, márgenes y holgura
+  return libre >= MIN_VIZ ? armar("1p", libre) : armar("2p", VIZ_HOJA2);
 }
 
 // ── UI helpers ────────────────────────────────────────────────────────────────

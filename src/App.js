@@ -8277,7 +8277,7 @@ function bonosDefEfectiva(clave, cfg){
   if (!base) return base;
   const umbCfg = ((cfg || {}).kpiUmbrales || {})[clave] || {};
   const pesCfg = ((cfg || {}).kpiPesos || {})[clave] || {};
-  return { ...base, kpis: base.kpis.map(k => {
+  let kpis = base.kpis.map(k => {
     const peso = (pesCfg[k.id] != null && pesCfg[k.id] !== "") ? Number(pesCfg[k.id]) : k.peso;
     if (!k.umb) return { ...k, peso };
     const o = umbCfg[k.id] || {};
@@ -8286,7 +8286,16 @@ function bonosDefEfectiva(clave, cfg){
       parcial: (o.parcial != null && o.parcial !== "") ? Number(o.parcial) : k.umb.parcial,
     };
     return { ...k, peso, umbEf, ev: evDesdeUmb(umbEf) };
-  }) };
+  });
+  // Pesos guardados que ya no suman 100% (p. ej. se guardaron cuando existía un KPI que después se quitó):
+  // se reparten de forma proporcional para que el bono máximo siga siendo alcanzable.
+  const suma = kpis.reduce((a, k) => a + (Number(k.peso) || 0), 0);
+  let pesosAjustados = null;
+  if (suma > 0 && Math.abs(suma - 1) > 0.001) {
+    pesosAjustados = { suma };
+    kpis = kpis.map(k => ({ ...k, peso: (Number(k.peso) || 0) / suma }));
+  }
+  return { ...base, kpis, pesosAjustados };
 }
 function esNAval(v){ return String(v==null?"":v).toUpperCase().trim()==="NA"; }
 function bonoPesosEfectivos(def, capturas){
@@ -9192,6 +9201,11 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
         return (
           <div key={cl} style={{background:C2.card, border:"1px solid "+C2.border, borderRadius:14, padding:"14px 16px", marginBottom:16}}>
             <div style={{fontSize:16, fontWeight:800, color:C2.text}}>{def.nombre} <span style={{fontSize:12, color:C2.muted, fontWeight:400}}>· {def.puesto}</span></div>
+            {esAdmin && def.pesosAjustados && !cerrado && (
+              <div style={{marginTop:8, background:"#3a2a10", border:"1px solid #e0a53a88", borderRadius:8, padding:"7px 10px", fontSize:12, color:C2.text}}>
+                ⚠️ Los pesos guardados en <b>Objetivos</b> para {def.nombre} sumaban <b>{Math.round(def.pesosAjustados.suma * 1000) / 10}%</b> (incluían un indicador que ya no existe). Se repartieron de forma proporcional para sumar 100%. Revísalos y guárdalos en 🎯 Objetivos para que quede fijo.
+              </div>
+            )}
             <div style={{marginTop:10}}>
               {def.kpis.map(k => {
                 const autoVal = ((auto[cl]||{})[k.id]);
@@ -9203,7 +9217,11 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
                   <div key={k.id} style={{display:"flex", alignItems:"center", gap:10, padding:"8px 0", borderTop:"1px solid "+C2.border, flexWrap:"wrap"}}>
                     <div style={{flex:"1 1 220px", minWidth:180}}>
                       <div style={{fontSize:13, color:C2.text, fontWeight:600}}>{k.label}{esAdmin ? <span style={{color:C2.muted, fontWeight:400}}> · {Math.round((fila?fila.peso:k.peso)*100)}%</span> : null}</div>
-                      <div style={{fontSize:11, color:C2.muted}}>{k.cap}{k.auto ? <span style={{color:C2.accent}}> · sugerido por sistema{k.estim?" (estimado)":""}: {autoVal===""||autoVal==null?"s/d":autoVal}</span> : null}</div>
+                      <div style={{fontSize:11, color:C2.muted}}>{k.cap}{k.auto ? <span style={{color:C2.accent}}> · sugerido por sistema{k.estim?" (estimado)":""}: {autoVal===""||autoVal==null
+                        ? (k.reg && p.periodo < REG_KPI_DESDE ? "no aplica en este mes (antes de diciembre 2026 se captura a mano)"
+                          : k.reg && !registrosKpi ? "sin datos: no se pudieron cargar los registros de Incidencias de personal"
+                          : "sin datos este mes")
+                        : autoVal}</span> : null}</div>
                     </div>
                     <input value={val==null?"":val} onChange={e=>setCap(cl,k.id,e.target.value)}
                       readOnly={!!k.soloAdmin && !esAdmin} title={k.soloAdmin && !esAdmin ? "Solo administración" : ""}

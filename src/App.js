@@ -1293,6 +1293,46 @@ function patchCambioEtapaParcial(orden, nuevaEtapa, usuario, faltan){
   }
   return patch;
 }
+// ── Control de cambios después de liberar (ISO) ──
+// Huella ligera de lo que afecta producción (los logos se guardan como huella, no como imagen).
+function hashTxt(s){ s = String(s || ""); if (!s) return ""; let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return "h" + (h >>> 0).toString(36) + "_" + s.length; }
+function huellaProduccion(o){
+  o = o || {};
+  const pos = {};
+  POSICIONES.forEach(p => { const x = (o.posiciones || {})[p.key] || {}; pos[p.key] = { logoImg: hashTxt(x.logoImg), tecnica: x.tecnica || "", medida: x.medida || "", colores: x.colores || "", logotipos: x.logotipos || "" }; });
+  const pon = o.ponchado || {}; const det = {};
+  Object.entries(pon.det || {}).forEach(([k, d]) => { d = d || {}; det[k] = { archivo: d.archivo && d.archivo.url ? { url: d.archivo.url } : undefined, medida: d.medida, colores: d.colores, notas: d.notas }; });
+  // JSON quita los "undefined" (Firestore no los acepta) y deja la misma forma que compara el resumen.
+  return JSON.parse(JSON.stringify({
+    fechaRequerida: o.fechaRequerida || "", totalPedido: o.totalPedido || "",
+    // Las prendas vacías (las que agrega la pantalla en una orden sin prendas) no cuentan.
+    prendas: (o.prendas || []).filter(p => p && ((p.descripcion || "").trim() || (p.tipo || "") || Object.values(p.tallas || {}).some(q => (Number(q) || 0) > 0)))
+      .map(p => ({ descripcion: p.descripcion || "", tipo: p.tipo || "", tallas: Object.fromEntries(Object.entries(p.tallas || {}).filter(([, q]) => (Number(q) || 0) > 0).map(([t, q]) => [t, Number(q)])) })),
+    posiciones: pos, ponchado: { pos: { ...(pon.pos || {}) }, det },
+  }));
+}
+// Cambios de producción hechos a una orden ya liberada que NO tienen su registro en la bitácora.
+// Se comparan contra la huella guardada al liberar (o al último registro de bitácora); así tampoco
+// se escapa el camino "quitar liberación → editar → volver a liberar".
+function nuevasEntradasBitacora(orden, f){ return ((f && f.cambiosCliente) || []).length > ((orden && orden.cambiosCliente) || []).length; }
+function cambiosSinBitacora(orden, f){
+  if (!f || f.liberada !== true || ["entregada", "cancelada"].includes(f.etapa)) return null;
+  const base = (orden && orden.baseLiberada) || (orden && orden.liberada === true ? huellaProduccion(orden) : null);
+  if (!base) return null;                                  // primera liberación: no hay nada contra qué comparar
+  const cambios = resumenCambiosProduccion(base, huellaProduccion(f));
+  if (!cambios.length || nuevasEntradasBitacora(orden, f)) return null;
+  return cambios;
+}
+// Al liberar por primera vez o al registrar un cambio en la bitácora, la huella se actualiza.
+// La huella NUNCA se pierde al guardar: si la orden deja de estar liberada se conserva la de la última
+// liberación, para comparar contra ella cuando se vuelva a liberar.
+function conBaseLiberada(orden, f){
+  if (!f) return f;
+  const baseActual = (orden && orden.baseLiberada) || (orden && orden.liberada === true ? huellaProduccion(orden) : null);
+  if (f.liberada !== true) return baseActual ? { ...f, baseLiberada: baseActual } : f;
+  if (!(orden && orden.baseLiberada) || nuevasEntradasBitacora(orden, f)) return { ...f, baseLiberada: huellaProduccion(f) };
+  return { ...f, baseLiberada: orden.baseLiberada };
+}
 // Resumen legible de los cambios que afectan producción (para avisar a Seguimiento).
 function resumenCambiosProduccion(a, f){
   if (!a || !f) return [];
@@ -2001,7 +2041,7 @@ function DropdownBordador({ value, opciones, onSelect, onAgregar, disabled, pued
   );
 }
 
-function Detalle({ orden, usuario, rol, puedeEditar, puedeEditarSeguimiento, onSave, onBack, onDelete, onDuplicar, bordadores = [], onAgregarBordador, catalogoLogos = [], usuariosRoles = {}, onGenerarEnvio, onLiberar, semaforo, semaforoImp, ordenes = [], choferes = [] }) {
+function Detalle({ orden, usuario, rol, puedeEditar, puedeEditarSeguimiento, onSave: onSaveRaw, onBack, onDelete, onDuplicar, bordadores = [], onAgregarBordador, catalogoLogos = [], usuariosRoles = {}, onGenerarEnvio, onLiberar, semaforo, semaforoImp, ordenes = [], choferes = [] }) {
   const [pdfHtml, setPdfHtml] = useState(null);
   const [ponchHtml, setPonchHtml] = useState(null);
   const [form, setForm] = useState(() => {
@@ -2247,6 +2287,32 @@ useEffect(() => {
     try { await onSave(f); } catch (e) { alert("No se pudo guardar: " + ((e && e.message) || e)); }
   };
   const [ccDraft, setCcDraft] = useState({ que:"", solicita:"", autoriza:"" });
+  // Si la orden ya está liberada y se cambió algo que afecta producción, NO se guarda hasta registrar
+  // el cambio en la bitácora (qué cambió, quién lo pidió y quién lo autorizó). Aplica a todos los guardados.
+  const [bitPend, setBitPend] = useState(null);   // { f, cambios, que, solicita, autoriza, resolve, reject }
+  const onSave = (f) => {
+    const cambios = cambiosSinBitacora(orden, f);
+    if (!cambios) return onSaveRaw(conBaseLiberada(orden, f));
+    return new Promise((resolve, reject) => setBitPend({ f, cambios, que: cambios.join("; "), solicita: "", autoriza: "", resolve, reject }));
+  };
+  const confirmarBitacora = async () => {
+    const b = bitPend; if (!b) return;
+    if (!b.que.trim())      { alert("Describe qué cambió."); return; }
+    if (!b.solicita.trim()) { alert("Indica quién pidió el cambio."); return; }
+    if (!b.autoriza.trim()) { alert("Indica quién autorizó el cambio."); return; }
+    const entrada = { que: b.que.trim().slice(0, 1000), solicita: b.solicita.trim().slice(0, 120), autoriza: b.autoriza.trim().slice(0, 120),
+      fecha: new Date().toISOString(), registradoPor: usuario?.email || "", registradoPorNombre: usuario?.displayName || usuario?.email || "Usuario",
+      detectados: b.cambios.slice(0, 30) };
+    let f2 = { ...b.f, cambiosCliente: [...(b.f.cambiosCliente || []), entrada] };
+    f2 = conBaseLiberada(orden, f2);
+    setBitPend(null);
+    setForm(f2);
+    try { await onSaveRaw(f2); b.resolve(); } catch (e) { b.reject(e); }
+  };
+  const cancelarBitacora = () => {
+    const b = bitPend; setBitPend(null);
+    if (b) { const e = new Error("no se guardó porque falta registrar el cambio en la bitácora. Tus cambios siguen en pantalla."); e.cancelado = true; b.reject(e); }
+  };
   const [rcDraft, setRcDraft] = useState({ proveedor:"", conteo:false, tallas:false, calidad:false, resultado:"", nota:"" });
   const agregarRecepcion = async () => {
     if (!puedeEditarSeguimiento || form.etapa !== "calidad") return;
@@ -2570,6 +2636,32 @@ const validarYGuardar = async (cb) => {
   return (
     <>
     {pdfHtml && <PdfModal html={pdfHtml} onClose={() => setPdfHtml(null)}/>}
+    {bitPend && (
+      <div style={{position:"fixed", inset:0, background:"rgba(0,0,0,.65)", zIndex:1000, display:"flex", alignItems:"center", justifyContent:"center", padding:16}}>
+        <div style={{background:C.card, border:"1px solid "+C.accent, borderRadius:14, padding:"18px 20px", width:"100%", maxWidth:560, maxHeight:"90vh", overflowY:"auto"}}>
+          <div style={{fontSize:16, fontWeight:800, color:C.text, marginBottom:4}}>📝 Registra el cambio en la bitácora</div>
+          <div style={{fontSize:12.5, color:C.muted, marginBottom:10, lineHeight:1.5}}>
+            La orden #{form.numero} ya está <b>liberada para producción</b>. Para guardar estos cambios hay que registrarlos en la bitácora de cambios (ISO) y se avisará a Seguimiento.
+          </div>
+          <div style={{background:C.surface, border:"1px solid "+C.border, borderRadius:8, padding:"8px 12px", marginBottom:12, fontSize:12.5, color:C.text}}>
+            <div style={{fontSize:11, color:C.muted, marginBottom:4, textTransform:"uppercase", letterSpacing:1}}>Cambios detectados</div>
+            {bitPend.cambios.map((c, i) => <div key={i} style={{padding:"2px 0"}}>• {c}</div>)}
+          </div>
+          {[["que", "¿Qué cambió? *", true], ["solicita", "¿Quién lo pidió? * (cliente / contacto)"], ["autoriza", "¿Quién lo autorizó? *"]].map(([k, l, area]) => (
+            <div key={k} style={{marginBottom:10}}>
+              <label style={{fontSize:11, color:C.muted, textTransform:"uppercase", letterSpacing:1, display:"block", marginBottom:4}}>{l}</label>
+              {area
+                ? <textarea rows={3} value={bitPend[k]} onChange={e => { const v = e.target.value; setBitPend(b => b && ({ ...b, [k]: v })); }} style={{width:"100%", boxSizing:"border-box", background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, fontSize:13, padding:"8px 10px", fontFamily:"inherit", resize:"vertical"}}/>
+                : <input value={bitPend[k]} onChange={e => { const v = e.target.value; setBitPend(b => b && ({ ...b, [k]: v })); }} style={{width:"100%", boxSizing:"border-box", background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, fontSize:13, padding:"9px 10px", fontFamily:"inherit"}}/>}
+            </div>
+          ))}
+          <div style={{display:"flex", justifyContent:"flex-end", gap:8, marginTop:6, flexWrap:"wrap"}}>
+            <Btn onClick={cancelarBitacora} variant="ghost" size="sm">Cancelar (no guardar)</Btn>
+            <Btn onClick={confirmarBitacora} size="sm">Registrar en bitácora y guardar</Btn>
+          </div>
+        </div>
+      </div>
+    )}
     {rtModal && (() => {
       const n = rtNuevo; const area = RT_AREAS.find(a => a.id === n.area);
       const setN = (patch) => setRtNuevo(x => {
@@ -3204,6 +3296,8 @@ await setDoc(doc(db, "solicitudesFirma", token), {
                 {/* Fila totales */}
                 <tr>
                   <td style={{padding:"5px 10px",fontWeight:700,color:C.text,background:C.card,border:"1px solid "+C.border}}>TOTAL</td>
+                  {/* celda vacía bajo "Tipo" para que los totales queden debajo de su talla */}
+                  <td style={{background:C.card,border:"1px solid "+C.border}}/>
                   {TALLA_GRUPOS.map(g => {
                     const t1=form.prendas.reduce((s,p)=>s+(parseInt(p.tallas[g.ropa])||0),0);
                     return (
@@ -13505,8 +13599,10 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     await guardarOrden(form);
     avisosFlujoParcial(anterior, form);
     // Ventas modificó una orden ya liberada: avisar a Seguimiento qué cambió (puede estar en producción).
-    if (anterior && rol !== "seguimiento" && anterior.liberada === true && form.liberada === true && !["entregada","cancelada"].includes(form.etapa)) {
-      const cambiosProd = resumenCambiosProduccion(anterior, form);
+    const nuevasCCApp = ((form.cambiosCliente || []).length > ((anterior && anterior.cambiosCliente) || []).length);
+    if (anterior && rol !== "seguimiento" && form.liberada === true && (anterior.liberada === true || nuevasCCApp) && !["entregada","cancelada"].includes(form.etapa)) {
+      const cambiosProd = anterior.liberada === true ? resumenCambiosProduccion(anterior, form)
+        : (form.cambiosCliente || []).slice(((anterior.cambiosCliente) || []).length).map(c => "Cambio del cliente: " + c.que + " (pidió " + c.solicita + ", autorizó " + c.autoriza + ")");
       if (cambiosProd.length) {
         const segs = Object.keys(rolesActivos || {}).filter(em => rolesActivos[em] === "seguimiento" && em !== usuario.email);
         const lista = cambiosProd.slice(0, 4).join(" · ") + (cambiosProd.length > 4 ? " · y " + (cambiosProd.length - 4) + " cambio(s) más" : "");
@@ -13521,7 +13617,7 @@ if (anterior) {
   // Se ignoran los campos que llevan su PROPIA bitácara sellada (liberación, retrabajos,
   // revisión, cambios del cliente, recepción, avisos) para no duplicar ni ensuciar el log.
   const camposIgnorar = ['historial', 'posiciones', 'id', 'creadoPor', 'creadoPorNombre', 'prendas', 'seguimientoToken',
-    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'recepcionesMaquila', 'entregasCalidad', 'avisosEnviados', 'avisoRecibido', 'ponchado', 'reprogramaciones', 'esperaPrendas', 'esperaPrendasHist', 'envioParcial', 'entregaParcial'];
+    'liberacion', 'retrabajos', 'revisionPedido', 'cambiosCliente', 'baseLiberada', 'recepcionesMaquila', 'entregasCalidad', 'avisosEnviados', 'avisoRecibido', 'ponchado', 'reprogramaciones', 'esperaPrendas', 'esperaPrendasHist', 'envioParcial', 'entregaParcial'];
   const cambios = [];
   const camposLegibles = {
     cliente: 'Cliente', etapa: 'Etapa', bordador: 'Bordador',
@@ -13636,6 +13732,7 @@ Object.keys(form).forEach(campo => {
     copia.retrabajos = [];
     copia.revisionPedido = { capacidad:false, insumos:false, fecha:false, nota:"", revisadoPor:"", revisadoPorNombre:"", fechaRev:"" };
     copia.cambiosCliente = [];
+    copia.baseLiberada = null;
     copia.recepcionesMaquila = [];
     copia.entregasCalidad = [];
     copia.mermas = [];

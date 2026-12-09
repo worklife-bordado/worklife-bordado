@@ -926,6 +926,8 @@ async function buildPdfHtml(orden) {
   return libre >= MIN_VIZ ? armar("1p", libre) : armar("2p", VIZ_HOJA2);
 }
 
+// Días que se guardan las notificaciones ya leídas (pestaña "Leídas"); después se borran solas.
+const NOTIF_DIAS_HIST = 30;
 // Nombre de cliente normalizado para agrupar (sin acentos, mayúsculas ni espacios de más).
 function normCliente(t){ return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9ñ&]+/g, " ").trim(); }
 // Clientes ya usados en órdenes, con el correo más reciente que se capturó para cada uno.
@@ -12221,6 +12223,8 @@ function AppInner() {
     } catch (e) {}
   }, []);
   const [notifs, setNotifs] = useState([ ]);
+  const [notifTab, setNotifTab] = useState("nuevas");      // "nuevas" | "leidas"
+  const [notifsLeidas, setNotifsLeidas] = useState(null);   // null = sin cargar
   // Suspende las escuchas PESADAS (órdenes, rutas, remisiones, bonos, logos) cuando NADIE
   // está usando la app: (a) pestaña en segundo plano, o (b) sin interacción por 10 min
   // aunque la pestaña siga visible (equipo que queda mostrando la app sin usarse de noche).
@@ -12306,6 +12310,44 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     );
     return unsubNotifs;
   }, [usuario]);
+
+  // ── Notificaciones: leer / historial ──────────────────────────────────────
+  // Marcar como leída YA NO BORRA: guarda leida=true y la fecha, para poder verla en "Leídas".
+  const marcarNotif = async (n, leida) => {
+    try {
+      await updateDoc(doc(db, "notificaciones", n.id), leida ? { leida: true, leidaEl: serverTimestamp() } : { leida: false, leidaEl: null });
+      if (leida) setNotifsLeidas(l => l == null ? l : [{ ...n, leida: true }, ...l.filter(x => x.id !== n.id)]);
+      else setNotifsLeidas(l => l == null ? l : l.filter(x => x.id !== n.id));
+    } catch (e) { alert("No se pudo actualizar la notificación: " + ((e && e.message) || e)); }
+  };
+  const abrirNotif = async (n) => {
+    const yaLeida = !!n.leida;
+    const marcar = () => { if (!yaLeida) marcarNotif(n, true); };
+    if (n.tipo === "ruta") { setVista("rutas"); marcar(); return; }
+    if (n.tipo === "resumen") { setVista("lista"); marcar(); return; }
+    if (n.tipo === "caja") { setVista("caja"); marcar(); return; }
+    let id = n.ordenId;
+    if (id == null || id === "") {
+      const m = String(n.titulo || "").match(/#(\d+)/) || String(n.cuerpo || "").match(/#(\d+)/);
+      if (m) { const o = ordenes.find(x => String(x.numero) === m[1]); if (o) id = o.id; }
+    }
+    if (id != null && id !== "") { setActiva(id); setVista("detalle"); marcar(); }
+    else alert("No se pudo identificar la orden de esta notificación.");
+  };
+  // Historial: se lee solo al abrir la pestaña "Leídas". Las leídas de más de NOTIF_DIAS_HIST días se borran.
+  const cargarNotifsLeidas = async () => {
+    if (!usuario) return;
+    setNotifsLeidas(null);
+    try {
+      const snap = await getDocs(query(collection(db, "notificaciones"), where("para", "==", usuario.email), where("leida", "==", true)));
+      const limite = Date.now() - NOTIF_DIAS_HIST * 86400000;
+      const fechaDe = (x) => { const f = x.leidaEl || x.fecha; const d = f && f.toDate ? f.toDate() : (f ? new Date(f) : null); return d && !isNaN(d) ? d.getTime() : 0; };
+      const todas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const viejas = todas.filter(x => fechaDe(x) && fechaDe(x) < limite);
+      setNotifsLeidas(todas.filter(x => !viejas.includes(x)).sort((a, b) => fechaDe(b) - fechaDe(a)));
+      viejas.slice(0, 100).forEach(x => { deleteDoc(doc(db, "notificaciones", x.id)).catch(() => {}); });
+    } catch (e) { setNotifsLeidas([]); alert("No se pudo cargar el historial: " + ((e && e.message) || e)); }
+  };
 
   // ── Órdenes — un solo enganche por rol ────────────────────────────────────
   // Antes dependía de `usuariosDoc` (un objeto que llega/cambia por snapshot), así
@@ -14159,66 +14201,53 @@ const cancelar = async (id) => {
     onBack={() => setVista("home")}
   />
 )}
-{vista === "notificaciones" && (
+{vista === "notificaciones" && (() => {
+  // Ordena de la más reciente a la más antigua.
+  const fechaN = (n) => (n.fecha && n.fecha.toDate) ? n.fecha.toDate() : (n.fecha ? new Date(n.fecha) : null);
+  const porFecha = (a, b) => ((fechaN(b) || 0) - (fechaN(a) || 0));
+  const fmtN = (n) => { const d = fechaN(n); return d && !isNaN(d) ? d.toLocaleString("es-MX", { day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit" }) : ""; };
+  const lista = notifTab === "leidas" ? (notifsLeidas || []) : [...notifs].sort(porFecha);
+  return (
   <div style={{maxWidth:600,margin:"0 auto",padding:"0 16px 40px"}}>
-    <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:24}}>
+    <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:16,flexWrap:"wrap"}}>
       <Btn onClick={() => setVista("home")} variant="ghost" size="sm">← Volver</Btn>
       <div style={{fontSize:22,fontWeight:800,color:C.text,flex:1}}>🔔 Notificaciones</div>
-      {notifs.length > 0 && (
+      {notifTab === "nuevas" && notifs.length > 0 && (
         <Btn onClick={async () => {
-          for (const n of notifs) {
-            await deleteDoc(doc(db, "notificaciones", n.id));
-          }
+          for (const n of notifs) { await marcarNotif(n, true); }
         }} variant="ghost" size="sm">Marcar todas como leídas</Btn>
       )}
     </div>
-    {notifs.length === 0 ? (
-      <div style={{color:C.muted,textAlign:"center",marginTop:40,fontSize:14}}>No tienes notificaciones pendientes</div>
+    <div style={{display:"flex",gap:6,marginBottom:16}}>
+      {[["nuevas", "Nuevas" + (notifs.length ? " (" + notifs.length + ")" : "")], ["leidas", "Leídas (últimos " + NOTIF_DIAS_HIST + " días)"]].map(([k, l]) => (
+        <button key={k} onClick={() => { setNotifTab(k); if (k === "leidas") cargarNotifsLeidas(); }}
+          style={{border:"1px solid "+(notifTab===k?C.accent:C.border),background:notifTab===k?C.accent+"22":"transparent",color:notifTab===k?C.accent:C.muted,borderRadius:20,padding:"7px 14px",fontSize:12.5,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>{l}</button>
+      ))}
+    </div>
+    {notifTab === "leidas" && notifsLeidas === null ? (
+      <div style={{color:C.muted,textAlign:"center",marginTop:40,fontSize:14}}>Cargando…</div>
+    ) : lista.length === 0 ? (
+      <div style={{color:C.muted,textAlign:"center",marginTop:40,fontSize:14}}>{notifTab === "leidas" ? "No hay notificaciones leídas en los últimos " + NOTIF_DIAS_HIST + " días." : "No tienes notificaciones pendientes"}</div>
     ) : (
-      notifs.map(n => (
-        <div key={n.id} style={{background:C.card,border:"1px solid "+C.border,borderRadius:10,padding:"12px 16px",marginBottom:8,display:"flex",alignItems:"center",gap:12}}>
-          <div style={{flex:1, cursor:"pointer"}}
-            onClick={async () => {
-              if (n.tipo === "ruta") {
-                setVista("rutas");
-                try { await deleteDoc(doc(db, "notificaciones", n.id)); } catch (e) {}
-                return;
-              }
-              if (n.tipo === "resumen") {
-                setVista("lista");
-                try { await deleteDoc(doc(db, "notificaciones", n.id)); } catch (e) {}
-                return;
-              }
-              if (n.tipo === "caja") {
-                setVista("caja");
-                try { await deleteDoc(doc(db, "notificaciones", n.id)); } catch (e) {}
-                return;
-              }
-              let id = n.ordenId;
-              if (id == null) {
-                const m = String(n.titulo || "").match(/#(\d+)/) || String(n.cuerpo || "").match(/#(\d+)/);
-                if (m) { const o = ordenes.find(x => String(x.numero) === m[1]); if (o) id = o.id; }
-              }
-              if (id != null) {
-                setActiva(id);
-                setVista("detalle");
-                try { await deleteDoc(doc(db, "notificaciones", n.id)); } catch (e) {}
-              } else {
-                alert("No se pudo identificar la orden de esta notificación.");
-              }
-            }}>
+      lista.map(n => (
+        <div key={n.id} style={{background:C.card,border:"1px solid "+C.border,borderRadius:10,padding:"12px 16px",marginBottom:8,display:"flex",alignItems:"center",gap:12,opacity:notifTab==="leidas"?0.85:1}}>
+          <div style={{flex:1, cursor:"pointer"}} onClick={() => abrirNotif(n)}>
             <div style={{fontWeight:700,color:C.text,fontSize:13}}>{n.titulo}</div>
             <div style={{color:C.muted,fontSize:12,marginTop:2}}>{n.cuerpo}</div>
-            <div style={{color:C.accent||"#F7941D",fontSize:11,marginTop:4}}>{n.tipo === "resumen" ? "Ver órdenes →" : "Ver orden →"}</div>
+            <div style={{display:"flex",gap:10,alignItems:"center",marginTop:4,flexWrap:"wrap"}}>
+              <span style={{color:C.accent||"#F7941D",fontSize:11}}>{n.tipo === "resumen" ? "Ver órdenes →" : n.tipo === "ruta" ? "Ver rutas →" : n.tipo === "caja" ? "Ver caja →" : "Ver orden →"}</span>
+              {fmtN(n) && <span style={{color:C.muted,fontSize:10.5}}>{fmtN(n)}</span>}
+            </div>
           </div>
-          <Btn onClick={async () => {
-            await deleteDoc(doc(db, "notificaciones", n.id));
-          }} variant="ghost" size="sm">✓ Leída</Btn>
+          {notifTab === "leidas"
+            ? <Btn onClick={() => marcarNotif(n, false)} variant="ghost" size="sm">↩ No leída</Btn>
+            : <Btn onClick={() => marcarNotif(n, true)} variant="ghost" size="sm">✓ Leída</Btn>}
         </div>
       ))
     )}
   </div>
-)}
+  );
+})()}
 {vista === "dashboard" && (
   <Dashboard
     ordenes={ordenes.filter(o => o.etapa !== "cancelada")}

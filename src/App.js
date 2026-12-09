@@ -9133,6 +9133,10 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
       if (difiereDeReg(k, per.cl) && !String(((p.justif || {})[per.cl] || {})[k.id] || "").trim()) sinJust.push(per.nombre + " · " + k.label);
     }));
     if (sinJust.length) { alert("Estos valores se corrigieron a mano y difieren de los registros de Incidencias de personal. Escribe la justificación de cada uno:\n\n• " + sinJust.join("\n• ")); return; }
+    if (estado === "cerrado" && p.periodo >= REG_KPI_DESDE && !(registrosKpi && registrosKpi.items)) {
+      alert("No se puede cerrar el período: no se pudieron cargar los registros de Incidencias de personal, así que no se sabe si hay indisciplinas que descontar.\n\nRevisa tu conexión o que las reglas de Firebase estén publicadas y vuelve a intentarlo.");
+      return;
+    }
     setGuardando(true);
     try {
       const payload = { ...p, id:p.periodo };
@@ -9267,7 +9271,19 @@ function BonosModule({ bonos, salarios, ordenes, rutas, choferes = [], arreglos 
                 );
               })}
             </div>
-            {p.periodo >= REG_KPI_DESDE && (() => {
+            {p.periodo < REG_KPI_DESDE && !cerrado && (
+              <div style={{marginTop:10, padding:"9px 12px", borderRadius:9, border:"1px solid "+C2.border}}>
+                <div style={{fontSize:13, fontWeight:800, color:C2.muted}}>Indisciplinas: no aplican en este mes</div>
+                <div style={{fontSize:11, color:C2.muted, marginTop:3}}>La penalización por indisciplina (reglamento) cuenta para los bonos a partir de diciembre 2026.</div>
+              </div>
+            )}
+            {p.periodo >= REG_KPI_DESDE && !cerrado && !(registrosKpi && registrosKpi.items) && (
+              <div style={{marginTop:10, padding:"9px 12px", borderRadius:9, border:"1px solid "+C2.danger, background:C2.danger+"14"}}>
+                <div style={{fontSize:13, fontWeight:800, color:C2.danger}}>⚠️ No se pudieron cargar las incidencias de este mes</div>
+                <div style={{fontSize:11, color:C2.muted, marginTop:3}}>No se sabe si hay indisciplinas que descontar. El período no se puede cerrar hasta que carguen (revisa la conexión o que las reglas de Firebase estén publicadas).</div>
+              </div>
+            )}
+            {p.periodo >= REG_KPI_DESDE && (cerrado || (registrosKpi && registrosKpi.items)) && (() => {
               const lista = ((registrosKpi && registrosKpi.items) || []).filter(r => r.persona === cl && r.tipo === "indisciplina" && !r.anulada && mesRegistroKpi(r) === p.periodo);
               return (
                 <div style={{marginTop:10, padding:"9px 12px", borderRadius:9, border:"1px solid "+(nIndisc ? C2.danger : C2.border), background: nIndisc ? C2.danger+"14" : "transparent"}}>

@@ -1253,9 +1253,9 @@ const RT_CAUSAS = [
 // pide: qué hay que indicar del responsable · incidencia: genera incidencia de personal (bono)
 const RT_AREAS = [
   { id:"ventas",      label:"Ventas (captura de la orden)" },
-  { id:"ponchado",    label:"Ponchado",                pide:"texto" },
+  { id:"ponchado",    label:"Ponchado",                pide:"ponchador" },
   { id:"bordador",    label:"Bordador" },
-  { id:"maquila",     label:"Maquila / proveedor",     pide:"texto" },
+  { id:"maquila",     label:"Maquila / proveedor",     pide:"maquila" },
   { id:"almacen",     label:"Almacén",                 pide:"bono",   incidencia:true },
   { id:"logistica",   label:"Chofer / logística",      pide:"chofer", incidencia:true },
   { id:"seguimiento", label:"Seguimiento",             pide:"texto" },
@@ -2161,6 +2161,21 @@ useEffect(() => {
   // Alta de retrabajo (obligatoria al mandar a Retrabajo): quién detectó, causa y responsable.
   const [rtModal, setRtModal] = useState(null);     // null | { moverEtapa: bool }
   const [rtNuevo, setRtNuevo] = useState({ detecto:"", causaCat:"", detalle:"", area:"", persona:"", personaCl:"", tipoInc:"" });
+  const [rtMaquilas, setRtMaquilas] = useState(null);   // null = sin cargar · [] = no se pudo / vacío
+  useEffect(() => {
+    if (!rtModal || rtNuevo.area !== "maquila" || rtMaquilas !== null) return;
+    let vivo = true;
+    (async () => {
+      try {
+        const snap = await getDocs(collection(db, "proveedores"));
+        const l = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+          .filter(x => !String(x.id).startsWith("bord_") && x.nombre && (x.tipo || "maquila") !== "bordador")
+          .sort((a, b) => ((a.tipo || "maquila") === "maquila" ? 0 : 1) - ((b.tipo || "maquila") === "maquila" ? 0 : 1) || String(a.nombre).localeCompare(String(b.nombre)));
+        if (vivo) setRtMaquilas(l);
+      } catch (e) { if (vivo) setRtMaquilas([]); }
+    })();
+    return () => { vivo = false; };
+  }, [rtModal, rtNuevo.area, rtMaquilas]);
   const [rtGuardando, setRtGuardando] = useState(false);
   const abrirAltaRetrabajo = (moverEtapa, pre) => {
     setRtNuevo({ detecto: form.etapa === "entregada" ? "cliente" : "", causaCat:"", detalle:"", area:"", persona:"", personaCl:"", tipoInc:"", ...(pre || {}) });
@@ -2559,7 +2574,11 @@ const validarYGuardar = async (cb) => {
         const y = { ...x, ...patch };
         const ar = RT_AREAS.find(a => a.id === y.area);
         if (("area" in patch || "causaCat" in patch) && ar && ar.incidencia) y.tipoInc = tipoIncDeRetrabajo(y.causaCat, y.area);
-        if ("area" in patch) { y.persona = ""; y.personaCl = ""; }
+        if ("area" in patch) {
+          y.persona = ""; y.personaCl = ""; y.maqOtro = false;
+          // El ponchado lo hace un bordador: se sugiere el que poncha (MIGUE) y se puede cambiar.
+          if (y.area === "ponchado") y.persona = (bordadores || []).map(b => String(b || "").trim()).find(b => normCliente(b).startsWith("migue")) || "";
+        }
         return y;
       });
       const inp = { width:"100%", boxSizing:"border-box", background:C.surface, border:"1px solid "+C.border, borderRadius:8, color:C.text, padding:"10px 12px", fontSize:13.5, fontFamily:"inherit", outline:"none" };
@@ -2591,7 +2610,40 @@ const validarYGuardar = async (cb) => {
               {RT_AREAS.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
             </select>
             {area && !area.pide && area.id !== "cliente" && <div style={{fontSize:13, color:C.text, marginTop:8}}>Persona: <b>{auto}</b></div>}
-            {area && area.pide === "texto" && <input value={n.persona} onChange={e => setN({ persona: e.target.value })} placeholder={area.id === "maquila" ? "¿Qué maquila o proveedor? *" : "¿Quién? *"} style={{...inp, marginTop:8}}/>}
+            {area && area.pide === "texto" && <input value={n.persona} onChange={e => setN({ persona: e.target.value })} placeholder="¿Quién? *" style={{...inp, marginTop:8}}/>}
+            {area && area.pide === "ponchador" && (() => {
+              const lista = [...new Set((bordadores || []).map(b => String(b || "").trim()).filter(Boolean))];
+              return (
+                <>
+                  <select value={n.persona} onChange={e => setN({ persona: e.target.value })} style={{...inp, marginTop:8}}>
+                    <option value="">— ¿Qué bordador hizo el ponchado? * —</option>
+                    {lista.map(b => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                  <div style={{fontSize:11, color:C.muted, marginTop:4}}>Cuenta en la calidad de ese bordador en la Evaluación de proveedores.</div>
+                </>
+              );
+            })()}
+            {area && area.pide === "maquila" && (() => {
+              const l = rtMaquilas || [];
+              const enLista = l.some(x => x.nombre === n.persona);
+              const otro = n.persona !== "" && !enLista;
+              return (
+                <>
+                  {rtMaquilas === null && <div style={{fontSize:12, color:C.muted, marginTop:8}}>Cargando proveedores…</div>}
+                  {l.length > 0 && (
+                    <select value={otro || n.maqOtro ? "__otro" : n.persona} onChange={e => e.target.value === "__otro" ? setN({ persona:"", maqOtro:true }) : setN({ persona: e.target.value, maqOtro:false })} style={{...inp, marginTop:8}}>
+                      <option value="">— ¿Qué maquila o proveedor? * —</option>
+                      {l.map(x => <option key={x.id} value={x.nombre}>{x.nombre}{(x.tipo || "maquila") !== "maquila" ? " (" + x.tipo + ")" : ""}</option>)}
+                      <option value="__otro">Otro (no está en la lista)…</option>
+                    </select>
+                  )}
+                  {(rtMaquilas !== null && (l.length === 0 || otro || n.maqOtro)) && (
+                    <input value={n.persona} onChange={e => setN({ persona: e.target.value, maqOtro:true })} placeholder="¿Qué maquila o proveedor? *" style={{...inp, marginTop:8}}/>
+                  )}
+                  <div style={{fontSize:11, color:C.muted, marginTop:4}}>Elige de la lista para que cuente en su Evaluación de proveedores.</div>
+                </>
+              );
+            })()}
             {area && (area.pide === "bono" || area.pide === "chofer") && (
               <>
                 <select value={n.personaCl} onChange={e => { const pr = opcionesPersona.find(x => x.cl === e.target.value); setRtNuevo(x => ({ ...x, personaCl: e.target.value, persona: pr ? pr.nombre : "", tipoInc: tipoIncDeRetrabajo(x.causaCat, x.area) })); }} style={{...inp, marginTop:8}}>
@@ -6018,7 +6070,23 @@ const PROV_DIMS = [
   {id:"admin",      label:"Administrativo y comunicación",        peso:0.10, manual:true},
 ];
 function provPesosEf(cfg){ const p={}; PROV_DIMS.forEach(d=> p[d.id]= (cfg&&cfg.pesos&&cfg.pesos[d.id]!=null&&cfg.pesos[d.id]!=="")? Number(cfg.pesos[d.id]) : d.peso); return p; }
-function scComplet(c){ if(c>=99) return 100; if(c<=70) return 0; return Math.round(Math.max(0,Math.min(100,(c-80)/19*80+20))); }
+// Escala de % → puntos (puntualidad, calidad y completitud). Se puede ajustar en Proveedores → 📏 Escala.
+// Niveles equivalentes a la escala original (99%=100 … 80%=20, debajo de ~75% = 0).
+const ESCALA_PROV_DEF = [{pct:99,pts:100},{pct:95,pts:83},{pct:90,pts:62},{pct:85,pts:41},{pct:80,pts:20},{pct:75,pts:0}];
+function escalaProvValida(esc){
+  return Array.isArray(esc) && esc.length >= 2 && esc.every(x => x && isFinite(x.pct) && isFinite(x.pts));
+}
+function scComplet(c, esc){
+  if (c == null || !isFinite(c)) return null;
+  if (!escalaProvValida(esc)) { if(c>=99) return 100; if(c<=70) return 0; return Math.round(Math.max(0,Math.min(100,(c-80)/19*80+20))); }
+  const n = esc.map(x => ({ pct:Number(x.pct), pts:Number(x.pts) })).sort((a,b) => b.pct - a.pct);
+  if (c >= n[0].pct) return Math.round(n[0].pts);
+  for (let i = 0; i < n.length - 1; i++) {
+    const a = n[i], b = n[i+1];
+    if (c >= b.pct) return Math.round(b.pts + (c - b.pct) / (a.pct - b.pct || 1) * (a.pts - b.pts));
+  }
+  return 0;   // debajo del último nivel
+}
 function scPuntual(ef){ if(ef==null) return null; const t=[[1,100],[3,95],[7,80],[15,60],[25,40],[40,25]]; for(const pair of t){ if(ef<=pair[0]) return pair[1]; } return 10; }
 function scPrecioTend(pct){ if(pct==null) return null; if(pct<=0) return 100; if(pct<=5) return 90; if(pct<=10) return 75; if(pct<=20) return 55; if(pct<=40) return 35; return 20; }
 function tendenciaPrecioProv(meses, periodo, ventana){
@@ -6061,25 +6129,90 @@ function rangoProvLabel(desde,hasta){ return desde===hasta ? mesNombreLargo(desd
 // Métricas de bordadores DESDE LA APP (sin lecturas extra: usa las órdenes ya cargadas).
 // Por bordador y mes de entrega: entregadas, a tiempo (entregada ≤ fecha requerida),
 // con retrabajo (pasó por la etapa "retrabajo") y piezas.
-function calcBordMeses(ordenes){
+// Calidad de un bordador en un mes/periodo: % de trabajos sin error atribuido a él.
+// Trabajos = órdenes entregadas + ponchados nuevos que hizo; errores = retrabajos de bordado + de ponchado.
+function calidadApp(m){
+  if(!m) return null;
+  const den = (m.entregadas||0) + (m.nPonchados||0);
+  if(den<=0) return null;
+  return Math.max(0, 100 - ((m.nRetra||0) + (m.nPonch||0)) / den * 100);
+}
+// Fecha en que el bordador regresó el trabajo: la última entrada a Control Calidad antes de la primera
+// liberación (cubre entregas parciales). Sin ese registro (órdenes antiguas): la fecha de entrega al cliente.
+function fechaEntregaBordador(o){
+  const h = (o && o.historial) || [];
+  const iLib = h.findIndex(x => x.etapa === "liberado" || x.etapa === "entregada");
+  const hasta = iLib >= 0 ? h.slice(0, iLib) : h;
+  const cal = hasta.filter(x => x.etapa === "calidad").slice(-1)[0];
+  if (cal && cal.fecha) return { fecha: cal.fecha, real: true };
+  const ent = h.find(x => x.etapa === "entregada");
+  return ent && ent.fecha ? { fecha: ent.fecha, real: false } : null;
+}
+// Fecha comprometida con el bordador: fecha requerida menos 2 días (margen para calidad y entrega).
+const DIAS_MARGEN_BORDADOR = 2;
+function fechaCompromisoBordador(o){
+  if (!o || !o.fechaRequerida) return null;
+  const d = new Date(o.fechaRequerida + "T23:59:59"); if (isNaN(d)) return null;
+  d.setDate(d.getDate() - DIAS_MARGEN_BORDADOR); return d;
+}
+// ponchador = bordador que hace los ponchados nuevos (se le cuentan como trabajos realizados).
+function calcBordMeses(ordenes, ponchador){
   const out={};
+  const nombres={};   // nombre normalizado → nombre como aparece en las órdenes
+  (ordenes||[]).forEach(o=>{ const b=(o.bordador||"").trim(); if(b && !nombres[normCliente(b)]) nombres[normCliente(b)]=b; });
+  const nomDe = (x) => { const t=String(x||"").trim(); return t ? (nombres[normCliente(t)] || t) : ""; };
+  const ponch = nomDe(ponchador);
+  const reg = (b, per) => { const rec=out[b]||(out[b]={}); return rec[per]||(rec[per]={entregadas:0,aTiempo:0,nRetra:0,piezas:0,nPonch:0,nPonchados:0,sinRegistro:0}); };
   (ordenes||[]).forEach(o=>{
-    const b=(o.bordador||"").trim(); if(!b) return;
-    const ent=((o.historial)||[]).find(h=>h.etapa==="entregada"); if(!ent||!o.fechaRequerida) return;
-    const fe=new Date(ent.fecha); if(isNaN(fe)) return; const per=fe.toISOString().slice(0,7);
-    const rec=out[b]||(out[b]={}); const m=rec[per]||(rec[per]={entregadas:0,aTiempo:0,nRetra:0,piezas:0});
-    m.entregadas++;
-    if(fe <= new Date(o.fechaRequerida+"T23:59:59")) m.aTiempo++;
-    if(((o.historial)||[]).some(h=>h.etapa==="retrabajo")||o.etapa==="retrabajo") m.nRetra++;
-    m.piezas += piezasOrden(o);
+    if(o.etapa==="cancelada") return;
+    const b=(o.bordador||"").trim();
+    // El mes y la puntualidad del bordador se toman de SU entrega (cuando regresó el trabajo), no de la entrega al cliente.
+    const eb=fechaEntregaBordador(o);
+    const fe=eb?new Date(eb.fecha):null;
+    const perEnt = fe && !isNaN(fe) ? fe.toISOString().slice(0,7) : "";
+    const comp=fechaCompromisoBordador(o);
+    if(b && perEnt && comp){
+      const m=reg(b, perEnt);
+      m.entregadas++;
+      if(fe <= comp) m.aTiempo++;
+      if(!eb.real) m.sinRegistro++;
+      m.piezas += piezasOrden(o);
+    }
+    // Ponchado nuevo hecho por el ponchador: cuenta como trabajo suyo del mes en que se entregó la orden.
+    if(ponch && perEnt && ponchadoEstado(o).requiere) reg(ponch, perEnt).nPonchados++;
+    const rts=(o.retrabajos||[]);
+    const conArea=rts.filter(r=>r && r.area);
+    if(conArea.length){
+      // Registro con responsable: solo cuenta a quien se le atribuyó, en el mes del retrabajo.
+      conArea.forEach(r=>{
+        const per = String(r.fecha||"").slice(0,7) || perEnt; if(!per) return;
+        if(r.area==="bordador" && b) reg(b, per).nRetra++;
+        if(r.area==="ponchado"){ const quien = nomDe(r.responsable) || ponch; if(quien) reg(quien, per).nPonch++; }
+      });
+    } else if(b && perEnt && ((((o.historial)||[]).some(h=>h.etapa==="retrabajo"))||o.etapa==="retrabajo")){
+      // Retrabajo anterior al registro de responsable: se sigue contando al bordador, como antes.
+      reg(b, perEnt).nRetra++;
+    }
   });
   return out;
+}
+// Retrabajos atribuidos a una maquila/proveedor (por nombre) en un periodo AAAA-MM.
+function retrabajosDeProveedor(ordenes, nombre, desde, hasta){
+  const k = normCliente(nombre); if(!k) return [];
+  const out=[];
+  (ordenes||[]).forEach(o=>(o.retrabajos||[]).forEach(r=>{
+    if(!r || r.area!=="maquila") return;
+    if(normCliente(r.proveedor || r.responsable)!==k) return;
+    const per=String(r.fecha||"").slice(0,7); if(!per || per<desde || per>hasta) return;
+    out.push({ numero:o.numero, cliente:o.cliente, fecha:r.fecha, causa:r.causaCat||r.causa||"" });
+  }));
+  return out.sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
 }
 function aggMesesApp(meses, desde, hasta){
   const ks=Object.keys(meses||{}).filter(k=>k>=desde && k<=hasta).sort();
   if(!ks.length) return null;
-  let e=0,a=0,r=0,p=0; ks.forEach(k=>{const m=meses[k]; e+=m.entregadas; a+=m.aTiempo; r+=m.nRetra; p+=m.piezas;});
-  return {entregadas:e,aTiempo:a,nRetra:r,piezas:p,nMeses:ks.length,keys:ks};
+  let e=0,a=0,r=0,p=0,np=0,nps=0,sr=0; ks.forEach(k=>{const m=meses[k]; e+=m.entregadas||0; a+=m.aTiempo||0; r+=m.nRetra||0; p+=m.piezas||0; np+=m.nPonch||0; nps+=m.nPonchados||0; sr+=m.sinRegistro||0;});
+  return {entregadas:e,aTiempo:a,nRetra:r,piezas:p,nPonch:np,nPonchados:nps,sinRegistro:sr,nMeses:ks.length,keys:ks};
 }
 function calcProvEvalApp(p, desde, hasta, cfg){
   const pesos = provPesosEf(cfg);
@@ -6088,17 +6221,22 @@ function calcProvEvalApp(p, desde, hasta, cfg){
   const scMan = v => (v==null||v==="")?null:Math.max(0,Math.min(100,Number(v)*20));
   const dims=[];
   let onTime=null, cal=null, sE=null, sC=null;
-  if(a && a.entregadas>0){ onTime=a.aTiempo/a.entregadas*100; cal=100-(a.nRetra/a.entregadas*100); sE=scComplet(onTime); sC=scComplet(cal); }
-  dims.push({id:"entregas", label:"Entregas (a tiempo)", valor: onTime!=null?onTime.toFixed(1)+"%":"s/d", puntaje:sE, peso:pesos.entregas, auto:true});
-  dims.push({id:"calidad", label:"Calidad (sin retrabajo)", valor: cal!=null?cal.toFixed(1)+"%":"s/d", puntaje:sC, peso:pesos.calidad, auto:true});
+  const esc = cfg && cfg.escala;
+  if(a && a.entregadas>0){ onTime=a.aTiempo/a.entregadas*100; sE=scComplet(onTime, esc); }
+  cal = calidadApp(a); if(cal!=null) sC=scComplet(cal, esc);
+  dims.push({id:"entregas", label:"Entregas del bordador a tiempo (fecha requerida − "+DIAS_MARGEN_BORDADOR+" días)", valor: onTime!=null?onTime.toFixed(1)+"%":"s/d", puntaje:sE, peso:pesos.entregas, auto:true});
+  dims.push({id:"calidad", label:(a && (a.nPonchados||a.nPonch)) ? "Calidad (sin retrabajo de bordado ni ponchado)" : "Calidad (sin retrabajo atribuido)", valor: cal!=null?cal.toFixed(1)+"%":"s/d", puntaje:sC, peso:pesos.calidad, auto:true});
   dims.push({id:"precio", label:"Precio (no aplica · interno)", valor:"N/A", puntaje:null, peso:pesos.precio, na:true});
   dims.push({id:"compromiso", label:"Compromiso y prioridad", valor: man.compromiso!=null?(man.compromiso.toFixed(1)+"/5"):"—", puntaje:scMan(man.compromiso), peso:pesos.compromiso, manual:true});
   dims.push({id:"valor", label:"Valor agregado", valor: man.valor!=null?(man.valor.toFixed(1)+"/5"):"—", puntaje:scMan(man.valor), peso:pesos.valor, manual:true});
   dims.push({id:"admin", label:"Administrativo y comunicación", valor: man.admin!=null?(man.admin.toFixed(1)+"/5"):"—", puntaje:scMan(man.admin), peso:pesos.admin, manual:true});
   let ws=0, acc=0; const faltan=[];
-  dims.forEach(d=>{ if(d.puntaje==null){ if(!d.na) faltan.push(d.label); } else { ws+=d.peso; acc+=d.puntaje*d.peso; } d.ponderado = (d.puntaje==null)?null:Math.round(d.puntaje*d.peso*10)/10; });
+  dims.forEach(d=>{ if(d.puntaje==null){ if(!d.na) faltan.push(d.label); } else { ws+=d.peso; acc+=d.puntaje*d.peso; } });
+  // Ponderado = aportación de cada dimensión al global: el peso se reparte solo entre las que tienen dato.
+  dims.forEach(d=>{ d.ponderado = (d.puntaje==null||ws<=0)?null:Math.round(d.puntaje*d.peso/ws*10)/10; });
   const global = ws>0? Math.round(acc/ws) : null;
-  return { dims, global, grado:gradoProv(global), faltan, aggApp:a, comentarios: man.comentarios||"", pesos, desde, hasta, fuente:"app" };
+  const pesoPosible = dims.filter(d=>!d.na).reduce((x,d)=>x+d.peso,0);
+  return { dims, global, grado:gradoProv(global), faltan, aggApp:a, comentarios: man.comentarios||"", pesos, desde, hasta, fuente:"app", pesoConDato:ws, pesoPosible, nConDato:dims.filter(d=>d.puntaje!=null).length, nPosibles:dims.filter(d=>!d.na).length };
 }
 function calcProvEval(p, desde, hasta, cfg){
   if(p.fuente==="app") return calcProvEvalApp(p, desde, hasta, cfg);
@@ -6108,7 +6246,7 @@ function calcProvEval(p, desde, hasta, cfg){
   const scMan = v => (v==null||v==="")?null:Math.max(0,Math.min(100,Number(v)*20));
   const dims = [];
   let comp=null, sE=null;
-  if(agg && agg.ped>0){ comp = agg.rec/agg.ped*100; const sc=scComplet(comp); const sp=scPuntual(agg.ef); sE = sp==null? sc : Math.round(0.5*sc+0.5*sp); }
+  if(agg && agg.ped>0){ comp = agg.rec/agg.ped*100; const sc=scComplet(comp, cfg && cfg.escala); const sp=scPuntual(agg.ef); sE = sp==null? sc : Math.round(0.5*sc+0.5*sp); }
   dims.push({id:"entregas", label:"Entregas (puntualidad + completitud)", valor: comp!=null? (comp.toFixed(1)+"% · "+(agg.ef==null?"s/d":agg.ef.toFixed(1)+"d")) : "s/d", puntaje:sE, peso:pesos.entregas, auto:true});
   dims.push({id:"calidad", label:"Calidad del producto", valor: man.calidad!=null? (man.calidad.toFixed(1)+"/5") : "—", puntaje:scMan(man.calidad), peso:pesos.calidad, manual:true});
   const tend = tendenciaPrecioProv(p.meses, hasta, 12);
@@ -6117,9 +6255,10 @@ function calcProvEval(p, desde, hasta, cfg){
   dims.push({id:"valor", label:"Valor agregado", valor: man.valor!=null? (man.valor.toFixed(1)+"/5") : "—", puntaje:scMan(man.valor), peso:pesos.valor, manual:true});
   dims.push({id:"admin", label:"Administrativo y comunicación", valor: man.admin!=null? (man.admin.toFixed(1)+"/5") : "—", puntaje:scMan(man.admin), peso:pesos.admin, manual:true});
   let wsum=0, acc=0; const faltan=[];
-  dims.forEach(d=>{ if(d.puntaje==null){ faltan.push(d.label); } else { wsum+=d.peso; acc+=d.puntaje*d.peso; } d.ponderado = (d.puntaje==null)?null:Math.round(d.puntaje*d.peso*10)/10; });
+  dims.forEach(d=>{ if(d.puntaje==null){ faltan.push(d.label); } else { wsum+=d.peso; acc+=d.puntaje*d.peso; } });
+  dims.forEach(d=>{ d.ponderado = (d.puntaje==null||wsum<=0)?null:Math.round(d.puntaje*d.peso/wsum*10)/10; });
   const global = wsum>0? Math.round(acc/wsum) : null;
-  return { dims, global, grado:gradoProv(global), faltan, agg, comentarios: man.comentarios||"", pesos, desde, hasta };
+  return { dims, global, grado:gradoProv(global), faltan, agg, comentarios: man.comentarios||"", pesos, desde, hasta, pesoConDato:wsum, pesoPosible:dims.reduce((x,d)=>x+d.peso,0), nConDato:dims.filter(d=>d.puntaje!=null).length, nPosibles:dims.length };
 }
 function buildKardexProvHtml(p, calc){
   const g = calc.grado; const esApp = calc.fuente==="app"; const mes = esApp ? calc.aggApp : calc.agg; const periodo = calc.hasta;
@@ -6127,10 +6266,13 @@ function buildKardexProvHtml(p, calc){
   const filas = calc.dims.map(d=> `<tr><td>${escHtml(d.label)}</td><td style="text-align:center">${escHtml(String(d.valor))}</td><td style="text-align:center">${d.puntaje==null?"—":d.puntaje}</td><td style="text-align:center">${Math.round(d.peso*100)}%</td><td style="text-align:center">${d.ponderado==null?"—":d.ponderado}</td></tr>`).join("");
   let stat = "";
   if(esApp){
-    if(mes && mes.entregadas>0){ const onT=mes.aTiempo/mes.entregadas*100; const ret=mes.nRetra/mes.entregadas*100;
+    if(mes && (mes.entregadas>0 || mes.nPonchados>0 || mes.nPonch>0)){ const onT=mes.entregadas?mes.aTiempo/mes.entregadas*100:null;
+      const cal=calidadApp(mes);
       stat = `<table>
-        <tr><th style="width:150px">Órdenes entregadas</th><td>${mes.entregadas}</td><th style="width:150px">Piezas</th><td>${(mes.piezas||0).toLocaleString("es-MX")}</td></tr>
-        <tr><th>A tiempo</th><td>${mes.aTiempo} de ${mes.entregadas} (${onT.toFixed(1)}%)</td><th>Con retrabajo</th><td>${mes.nRetra} (${ret.toFixed(1)}%)</td></tr>
+        <tr><th style="width:150px">Trabajos regresados por el bordador</th><td>${mes.entregadas}</td><th style="width:150px">Piezas</th><td>${(mes.piezas||0).toLocaleString("es-MX")}</td></tr>
+        <tr><th>A tiempo (fecha req. − ${DIAS_MARGEN_BORDADOR} días)</th><td>${onT==null?"—":(mes.aTiempo+" de "+mes.entregadas+" ("+onT.toFixed(1)+"%)")}${mes.sinRegistro?(" · "+mes.sinRegistro+" sin registro de regreso: se usó la entrega al cliente"):""}</td><th>Retrabajos de bordado atribuidos</th><td>${mes.nRetra||0}</td></tr>
+        ${(mes.nPonchados||mes.nPonch) ? `<tr><th>Ponchados nuevos hechos</th><td>${mes.nPonchados||0}</td><th>Retrabajos por ponchado</th><td>${mes.nPonch||0}</td></tr>` : ""}
+        <tr><th>Calidad</th><td colspan="3">${cal==null?"s/d":cal.toFixed(1)+"% de trabajos sin error atribuido"}</td></tr>
       </table>`;
     } else { stat = `<div class="leg">Sin órdenes entregadas de este bordador en el periodo.</div>`; }
   } else if(mes){ const comp = mes.ped? mes.rec/mes.ped*100 : 0; const falt = (mes.ped||0)-(mes.rec||0); const up = mes.ped? mes.monto/mes.ped : 0;
@@ -6141,13 +6283,18 @@ function buildKardexProvHtml(p, calc){
       <tr><th>Tiempo de surtido</th><td>${mes.rc==null?"s/d":mes.rc.toFixed(1)+" días"}</td><th>Tendencia de precio (12m)</th><td>${(()=>{const t=tendenciaPrecioProv(p.meses,periodo);return t==null?"s/d":((t>=0?"+":"")+t.toFixed(0)+"%");})()}</td></tr>
     </table>`;
   } else { stat = `<div class="leg">Sin datos de compras de Odoo para este periodo (no se importó o no hubo movimiento).</div>`; }
+  if(!esApp && Array.isArray(p.rtProv)){
+    stat += p.rtProv.length
+      ? `<div class="sec">RETRABAJOS ATRIBUIDOS EN EL PERIODO (${p.rtProv.length})</div><table><tr><th>Orden</th><th>Cliente</th><th>Fecha</th><th>Causa</th></tr>${p.rtProv.map(r=>`<tr><td>#${escHtml(String(r.numero||""))}</td><td>${escHtml(r.cliente||"")}</td><td>${escHtml(String(r.fecha||"").slice(0,10))}</td><td>${escHtml(r.causa||"")}</td></tr>`).join("")}</table>`
+      : `<div class="leg">Sin retrabajos atribuidos a este proveedor en el periodo.</div>`;
+  }
   // historial 6 meses
   let hist = "";
   if(esApp){
     const hk = Object.keys(p.mesesApp||{}).filter(k=> k<=periodo).sort().slice(-6);
     hist = hk.length? `<div class="sec">HISTORIAL (ÚLTIMOS ${hk.length} MESES)</div><table>
-      <tr><th>Mes</th><th style="text-align:center">A tiempo</th><th style="text-align:center">Retrabajo</th><th style="text-align:right">Órdenes</th></tr>
-      ${hk.map(k=>{const m=p.mesesApp[k];const ot=m.entregadas?(m.aTiempo/m.entregadas*100).toFixed(0)+"%":"—";const rt=m.entregadas?(m.nRetra/m.entregadas*100).toFixed(0)+"%":"—";return `<tr><td>${mesNombreLargo(k)}</td><td style="text-align:center">${ot}</td><td style="text-align:center">${rt}</td><td style="text-align:right">${m.entregadas}</td></tr>`;}).join("")}
+      <tr><th>Mes</th><th style="text-align:center">A tiempo</th><th style="text-align:center">Retrabajos atribuidos</th><th style="text-align:right">Órdenes</th></tr>
+      ${hk.map(k=>{const m=p.mesesApp[k];const ot=m.entregadas?(m.aTiempo/m.entregadas*100).toFixed(0)+"%":"—";const rt=(m.nRetra||0)+(m.nPonch||0);return `<tr><td>${mesNombreLargo(k)}</td><td style="text-align:center">${ot}</td><td style="text-align:center">${rt}</td><td style="text-align:right">${m.entregadas}</td></tr>`;}).join("")}
     </table>` : "";
   } else {
     const hk = Object.keys(p.meses||{}).filter(k=> k<=periodo).sort().slice(-6);
@@ -6170,6 +6317,9 @@ function buildKardexProvHtml(p, calc){
         ${filas}
         <tr><th colspan="4" style="text-align:right">PUNTAJE GLOBAL</th><th style="text-align:center;font-size:13px">${calc.global==null?"—":calc.global}</th></tr>
       </table>
+      <div class="leg" style="margin-top:4px">${calc.global==null ? "Sin datos para calcular." : (calc.faltan.length
+        ? ("<b>PROVISIONAL:</b> calculado con " + calc.nConDato + " de " + calc.nPosibles + " dimensiones (" + Math.round((calc.pesoConDato||0)*100) + "% del peso). El peso se reparte entre las dimensiones con dato, por eso el Ponderado suma el puntaje global. Faltan: " + calc.faltan.map(x=>escHtml(x)).join(", ") + ".")
+        : ("Calculado con todas las dimensiones que aplican (" + Math.round((calc.pesoConDato||0)*100) + "% del peso). El Ponderado de cada dimensión suma el puntaje global."))}</div>
       <div class="sec">ESTADÍSTICAS ${calc.desde===calc.hasta?"DEL MES":("DEL PERIODO · "+(mes?mes.nMeses:0)+" meses")}</div>
       ${stat}
       ${hist}
@@ -6194,6 +6344,18 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
   const [busca, setBusca] = useState("");
   const [edit, setEdit] = useState(null);
   const [pesosOpen, setPesosOpen] = useState(false);
+  const [escalaLocal, setEscalaLocal] = useState(null);   // null = cerrado · [{pct,pts}] en edición
+  const abrirEscala = () => { const e = escalaProvValida(cfg && cfg.escala) ? cfg.escala : ESCALA_PROV_DEF; setEscalaLocal(e.map(x => ({ pct:String(x.pct), pts:String(x.pts) }))); setPesosOpen(false); };
+  const guardarEscala = async () => {
+    const l = (escalaLocal||[]).filter(x => String(x.pct).trim() !== "" || String(x.pts).trim() !== "").map(x => ({ pct:Number(x.pct), pts:Number(x.pts) }));
+    if (l.length < 2) { alert("La escala necesita al menos 2 niveles."); return; }
+    if (l.some(x => !isFinite(x.pct) || !isFinite(x.pts) || x.pct < 0 || x.pct > 100 || x.pts < 0 || x.pts > 100)) { alert("Cada nivel necesita un % y unos puntos entre 0 y 100."); return; }
+    const o = [...l].sort((a,b) => b.pct - a.pct);
+    if (new Set(o.map(x => x.pct)).size !== o.length) { alert("Hay dos niveles con el mismo %."); return; }
+    for (let i = 0; i < o.length - 1; i++) if (o[i].pts < o[i+1].pts) { alert("Un % más alto no puede dar menos puntos: revisa " + o[i].pct + "% y " + o[i+1].pct + "%."); return; }
+    try { await setDoc(doc(db,"config","provCfg"), { escala:o }, {merge:true}); setCfg({...(cfg||{}), escala:o}); setEscalaLocal(null); }
+    catch(e){ alert("Error al guardar la escala: " + e.message); }
+  };
   const [pesosLocal, setPesosLocal] = useState(null);
   const [importando, setImportando] = useState(false);
   const [guardando, setGuardando] = useState(false);
@@ -6245,7 +6407,8 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
     try{
       const man = { calidad:edit.calidad||"", compromiso:edit.compromiso||"", valor:edit.valor||"", admin:edit.admin||"", comentarios:edit.comentarios||"" };
       await setDoc(doc(db,"proveedores",edit.id), { tipo:edit.tipo, evalManual: { [d1]: man } }, {merge:true});
-      const prev = (provs||[]).find(x=>x.id===edit.id) || {nombre:edit.nombre, meses:{}};
+      // Se toma de la lista ya armada (bordadores con sus datos de la app; maquilas con sus retrabajos).
+      const prev = (allProvs||[]).find(x=>x.id===edit.id) || (provs||[]).find(x=>x.id===edit.id) || {nombre:edit.nombre, meses:{}};
       const updated = { ...prev, tipo:edit.tipo, evalManual:{ ...(prev.evalManual||{}), [d1]:man } };
       await cargar();
       setEdit(null);
@@ -6255,7 +6418,7 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
   };
   const kardex = (p) => { const calc = calcProvEval(p, d0, d1, cfg); onImprimir({ html: buildKardexProvHtml(p, calc), titulo:"Kardex "+p.nombre+" "+rangoProvLabel(d0,d1), archivo:"Kardex_"+slugProv(p.nombre)+"_"+d0+(esRango?("_"+d1):"")+".html" }); };
 
-  const abrirPesos = () => { const pe=provPesosEf(cfg); const l={}; PROV_DIMS.forEach(d=> l[d.id]=Math.round(pe[d.id]*100)); setPesosLocal(l); setPesosOpen(true); };
+  const abrirPesos = () => { setEscalaLocal(null); const pe=provPesosEf(cfg); const l={}; PROV_DIMS.forEach(d=> l[d.id]=Math.round(pe[d.id]*100)); setPesosLocal(l); setPesosOpen(true); };
   const guardarPesos = async () => {
     const suma = PROV_DIMS.reduce((s,d)=> s + (Number(pesosLocal[d.id])||0), 0);
     if(suma!==100){ alert("Los pesos deben sumar 100%. Ahora suman "+suma+"%."); return; }
@@ -6269,9 +6432,12 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
 
   // Bordadores desde la app (sin lecturas extra): se calculan de las órdenes ya cargadas
   // y se fusionan con su captura manual guardada (doc "bord_<slug>" en la colección).
-  const bordData = calcBordMeses(ordenes||[]);
+  // Quién hace los ponchados nuevos (se le cuentan como trabajos y sus errores en su calidad).
+  const nombresBord = [...new Set((ordenes||[]).map(o=>(o.bordador||"").trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const ponchador = (cfg && cfg.ponchador) || nombresBord.find(b=>normCliente(b).startsWith("migue")) || "";
+  const bordData = calcBordMeses(ordenes||[], ponchador);
   const bordList = Object.keys(bordData).map(nombre=>{ const id="bord_"+slugProv(nombre); const st=(provs||[]).find(x=>x.id===id); return { id, nombre, tipo:"bordador", fuente:"app", mesesApp:bordData[nombre], evalManual: st? (st.evalManual||{}) : {} }; });
-  const odooProvs = (provs||[]).filter(x=> !String(x.id).startsWith("bord_"));
+  const odooProvs = (provs||[]).filter(x=> !String(x.id).startsWith("bord_")).map(x=> ({ ...x, rtProv: retrabajosDeProveedor(ordenes||[], x.nombre, d0, d1) }));
   const allProvs = [...odooProvs, ...bordList];
 
   const q = busca.trim().toLowerCase();
@@ -6280,6 +6446,44 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
     .sort((a,b)=> (b.calc.global==null?-1:b.calc.global) - (a.calc.global==null?-1:a.calc.global) || a.p.nombre.localeCompare(b.p.nombre));
   const money = x => "$"+Math.round(x||0).toLocaleString("es-MX");
 
+  const panelCaptura = (pid) => (!edit || edit.id !== pid) ? null : (() => { const p = allProvs.find(x=>x.id===edit.id)||{meses:{}}; const esAppEdit=p.fuente==="app"; const calc = calcProvEval({...p, tipo:edit.tipo, evalManual:{...(p.evalManual||{}), [d1]:{calidad:edit.calidad,compromiso:edit.compromiso,valor:edit.valor,admin:edit.admin,comentarios:edit.comentarios}}}, d1, d1, cfg); const mes=calc.agg; const aApp=calc.aggApp;
+        return (
+        <div style={{background:C.card, border:"1px solid "+C.accent+"66", borderRadius:12, padding:"14px 16px", marginBottom:16}}>
+          <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:8, marginBottom:10}}>
+            <div style={{fontSize:14, fontWeight:800, color:C.text}}>{esAppEdit?"🧵 ":""}{edit.nombre} <span style={{fontSize:12, color:C.muted, fontWeight:400}}>· captura de {mesNombreLargo(d1)}</span></div>
+            <select value={edit.tipo} disabled={esAppEdit} onChange={e=>setEdit({...edit, tipo:e.target.value})} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:6, color:esAppEdit?C.muted:C.text, padding:"5px 8px", fontSize:12}}>
+              {PROV_TIPOS.map(t=> <option key={t.id} value={t.id}>{t.label}</option>)}
+            </select>
+          </div>
+          <div style={{background:C.surface, borderRadius:8, padding:"8px 10px", marginBottom:12, fontSize:12, color:C.muted}}>
+            <b style={{color:C.text}}>{esAppEdit?"De la app:":"De Odoo:"}</b> {esAppEdit ? (aApp && (aApp.entregadas>0 || calidadApp(aApp)!=null) ? ((aApp.entregadas?("A tiempo "+(aApp.aTiempo/aApp.entregadas*100).toFixed(0)+"% · "):"")+"Calidad "+(calidadApp(aApp)==null?"s/d":calidadApp(aApp).toFixed(0)+"%")+" · "+aApp.entregadas+" órdenes"+(aApp.nPonchados||aApp.nPonch?(" · ponchado: "+(aApp.nPonch||0)+" error(es) en "+(aApp.nPonchados||0)):"")) : "sin órdenes entregadas este mes") : (mes? ("Completitud "+(mes.ped?(mes.rec/mes.ped*100).toFixed(1):0)+"% · Retraso "+(mes.ef==null?"s/d":mes.ef.toFixed(1)+"d")+" · "+money(mes.monto)) : "sin datos este mes (importa el Excel)")}
+          </div>
+          {!esAppEdit && Array.isArray(p.rtProv) && (
+            <div style={{background:p.rtProv.length?"#3a1f1f":C.surface, border:"1px solid "+(p.rtProv.length?"#c0392b88":C.border), borderRadius:8, padding:"8px 10px", marginBottom:12, fontSize:12, color:C.text}}>
+              <b>Retrabajos atribuidos en {mesNombreLargo(d1)}: {p.rtProv.length}</b>
+              {p.rtProv.map((r,i)=> <div key={i} style={{color:C.muted, marginTop:3}}>#{r.numero} · {r.cliente} · {String(r.fecha||"").slice(0,10)} · {r.causa}</div>)}
+              {p.rtProv.length>0 && <div style={{color:C.muted, marginTop:4, fontSize:11}}>Tómalos en cuenta al calificar la calidad del producto.</div>}
+            </div>
+          )}
+          <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:10}}>
+            {(esAppEdit ? [["compromiso","Compromiso y prioridad (1–5)"],["valor","Valor agregado (1–5)"],["admin","Administrativo y comunicación (1–5)"]] : [["calidad","Calidad del producto (1–5)"],["compromiso","Compromiso y prioridad (1–5)"],["valor","Valor agregado (1–5)"],["admin","Administrativo y comunicación (1–5)"]]).map(([k,lbl])=>(
+              <div key={k}><div style={{fontSize:11, color:C.muted, marginBottom:3}}>{lbl}</div>
+                <input type="number" min="1" max="5" value={edit[k]} onChange={e=>setEdit({...edit, [k]:e.target.value})} style={campoStyle}/></div>
+            ))}
+            <div style={{gridColumn:"1 / -1"}}><div style={{fontSize:11, color:C.muted, marginBottom:3}}>Comentarios y plan de acción</div>
+              <input value={edit.comentarios} onChange={e=>setEdit({...edit, comentarios:e.target.value})} style={campoStyle}/></div>
+          </div>
+          <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", marginTop:12, flexWrap:"wrap", gap:10}}>
+            <div>Puntaje: <b style={{color:calc.grado.c, fontSize:18}}>{calc.global==null?"—":calc.global}</b> <span style={{background:calc.grado.c, color:"#fff", borderRadius:6, padding:"2px 9px", fontSize:12, fontWeight:800}}>{calc.grado.l} · {calc.grado.t}</span>{calc.faltan.length?<span style={{fontSize:11, color:C.accent, marginLeft:8}}>faltan {calc.faltan.length} por capturar</span>:null}</div>
+            <div style={{display:"flex", gap:8}}>
+              <Btn onClick={()=>setEdit(null)} variant="ghost" size="sm">Cancelar</Btn>
+              <Btn onClick={()=>guardarCaptura(false)} variant="ghost" size="sm" disabled={guardando}>{guardando?"Guardando…":"Guardar"}</Btn>
+              <Btn onClick={()=>guardarCaptura(true)} size="sm" disabled={guardando}>🖨️ Guardar y kardex</Btn>
+            </div>
+          </div>
+        </div>
+        );
+  })();
   return (
     <div style={{padding:"20px 16px", maxWidth:1000, margin:"0 auto"}}>
       <div style={{display:"flex", alignItems:"center", justifyContent:"space-between", flexWrap:"wrap", gap:10, marginBottom:6}}>
@@ -6288,6 +6492,14 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
           <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{display:"none"}} onChange={importar}/>
           <Btn onClick={()=>fileRef.current&&fileRef.current.click()} variant="ghost" size="sm" disabled={importando}>{importando?"Importando…":"⬆️ Importar Excel de Odoo"}</Btn>
           <Btn onClick={abrirPesos} variant="ghost" size="sm">⚖️ Pesos</Btn>
+          {esAdmin && <Btn onClick={abrirEscala} variant="ghost" size="sm">📏 Escala</Btn>}
+          {esAdmin && nombresBord.length>0 && (
+            <select value={ponchador} title="Bordador que hace los ponchados nuevos" onChange={async e=>{ const v=e.target.value; try{ await setDoc(doc(db,"config","provCfg"), { ponchador:v }, {merge:true}); setCfg({...(cfg||{}), ponchador:v}); }catch(err){ alert("No se pudo guardar: "+err.message); } }}
+              style={{background:C.surface, border:"1px solid "+C.border, borderRadius:7, color:C.text, padding:"5px 8px", fontSize:12}}>
+              <option value="">🪡 Ponchador: —</option>
+              {nombresBord.map(b=> <option key={b} value={b}>🪡 Ponchador: {b}</option>)}
+            </select>
+          )}
         </div>
       </div>
       <div style={{fontSize:12, color:C.muted, marginBottom:14}}>Scorecard mensual · puntaje 0–100 · grado A/B/C/D. Entregas y precio salen de Odoo; calidad, compromiso, valor y administrativo se capturan (1–5).</div>
@@ -6304,6 +6516,38 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
         </select>
         <input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Buscar proveedor…" style={{flex:"1 1 180px", background:C.surface, border:"1px solid "+C.border, borderRadius:7, color:C.text, padding:"6px 10px", fontSize:12}}/>
       </div>
+
+      {escalaLocal && (() => {
+        const prev = escalaLocal.filter(x => String(x.pct).trim() !== "" && String(x.pts).trim() !== "").map(x => ({ pct:Number(x.pct), pts:Number(x.pts) }));
+        const ok = escalaProvValida(prev);
+        const ejemplo = [100, 97, 92, 85, 75, 60];
+        const ordenados = [...prev].sort((a,b) => b.pct - a.pct);
+        return (
+          <div style={{background:C.card, border:"1px solid "+C.accent+"66", borderRadius:12, padding:"12px 14px", marginBottom:14}}>
+            <div style={{fontSize:13, fontWeight:800, color:C.text}}>📏 Escala de puntos (puntualidad, calidad y completitud)</div>
+            <div style={{fontSize:11.5, color:C.muted, margin:"4px 0 10px"}}>Cuántos puntos (0–100) vale cada % logrado. Entre dos niveles se calcula el punto intermedio; debajo del último nivel son 0 puntos. Aplica a todos los proveedores.</div>
+            {escalaLocal.map((x, i) => (
+              <div key={i} style={{display:"flex", alignItems:"center", gap:8, marginBottom:6, fontSize:12.5, color:C.text}}>
+                <input type="number" min="0" max="100" value={x.pct} onChange={e => setEscalaLocal(l => l.map((y,j) => j===i ? {...y, pct:e.target.value} : y))} style={{...campoStyle, width:80}}/>
+                <span>% o más →</span>
+                <input type="number" min="0" max="100" value={x.pts} onChange={e => setEscalaLocal(l => l.map((y,j) => j===i ? {...y, pts:e.target.value} : y))} style={{...campoStyle, width:80}}/>
+                <span>puntos</span>
+                <button onClick={() => setEscalaLocal(l => l.filter((_,j) => j!==i))} title="Quitar nivel" style={{border:"1px solid "+C.border, background:"transparent", color:C.muted, borderRadius:6, padding:"4px 9px", cursor:"pointer", fontFamily:"inherit"}}>✕</button>
+              </div>
+            ))}
+            {ordenados.length > 0 && <div style={{fontSize:12, color:C.muted, marginTop:2}}>Menos de {ordenados[ordenados.length-1].pct}% → 0 puntos</div>}
+            <div style={{display:"flex", gap:8, flexWrap:"wrap", marginTop:8}}>
+              <Btn onClick={() => setEscalaLocal(l => [...l, {pct:"", pts:""}])} variant="ghost" size="sm">+ Nivel</Btn>
+              <Btn onClick={() => setEscalaLocal(ESCALA_PROV_DEF.map(x => ({ pct:String(x.pct), pts:String(x.pts) })))} variant="ghost" size="sm">Restaurar original</Btn>
+            </div>
+            {ok && <div style={{fontSize:12, color:C.muted, marginTop:10}}>Ejemplos: {ejemplo.map(v => v + "% = " + scComplet(v, prev) + " pts").join(" · ")}</div>}
+            <div style={{display:"flex", justifyContent:"flex-end", gap:8, marginTop:10}}>
+              <Btn onClick={() => setEscalaLocal(null)} variant="ghost" size="sm">Cancelar</Btn>
+              <Btn onClick={guardarEscala} size="sm">Guardar escala</Btn>
+            </div>
+          </div>
+        );
+      })()}
 
       {pesosOpen && pesosLocal && (
         <div style={{background:C.card, border:"1px solid "+C.accent+"66", borderRadius:12, padding:"12px 14px", marginBottom:14}}>
@@ -6323,37 +6567,6 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
         </div>
       )}
 
-      {edit && (() => { const p = allProvs.find(x=>x.id===edit.id)||{meses:{}}; const esAppEdit=p.fuente==="app"; const calc = calcProvEval({...p, tipo:edit.tipo, evalManual:{...(p.evalManual||{}), [d1]:{calidad:edit.calidad,compromiso:edit.compromiso,valor:edit.valor,admin:edit.admin,comentarios:edit.comentarios}}}, d1, d1, cfg); const mes=calc.agg; const aApp=calc.aggApp;
-        return (
-        <div style={{background:C.card, border:"1px solid "+C.accent+"66", borderRadius:12, padding:"14px 16px", marginBottom:16}}>
-          <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:8, marginBottom:10}}>
-            <div style={{fontSize:14, fontWeight:800, color:C.text}}>{esAppEdit?"🧵 ":""}{edit.nombre} <span style={{fontSize:12, color:C.muted, fontWeight:400}}>· captura de {mesNombreLargo(d1)}</span></div>
-            <select value={edit.tipo} disabled={esAppEdit} onChange={e=>setEdit({...edit, tipo:e.target.value})} style={{background:C.surface, border:"1px solid "+C.border, borderRadius:6, color:esAppEdit?C.muted:C.text, padding:"5px 8px", fontSize:12}}>
-              {PROV_TIPOS.map(t=> <option key={t.id} value={t.id}>{t.label}</option>)}
-            </select>
-          </div>
-          <div style={{background:C.surface, borderRadius:8, padding:"8px 10px", marginBottom:12, fontSize:12, color:C.muted}}>
-            <b style={{color:C.text}}>{esAppEdit?"De la app:":"De Odoo:"}</b> {esAppEdit ? (aApp && aApp.entregadas>0 ? ("A tiempo "+(aApp.aTiempo/aApp.entregadas*100).toFixed(0)+"% · Calidad "+(100-aApp.nRetra/aApp.entregadas*100).toFixed(0)+"% · "+aApp.entregadas+" órdenes") : "sin órdenes entregadas este mes") : (mes? ("Completitud "+(mes.ped?(mes.rec/mes.ped*100).toFixed(1):0)+"% · Retraso "+(mes.ef==null?"s/d":mes.ef.toFixed(1)+"d")+" · "+money(mes.monto)) : "sin datos este mes (importa el Excel)")}
-          </div>
-          <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:10}}>
-            {(esAppEdit ? [["compromiso","Compromiso y prioridad (1–5)"],["valor","Valor agregado (1–5)"],["admin","Administrativo y comunicación (1–5)"]] : [["calidad","Calidad del producto (1–5)"],["compromiso","Compromiso y prioridad (1–5)"],["valor","Valor agregado (1–5)"],["admin","Administrativo y comunicación (1–5)"]]).map(([k,lbl])=>(
-              <div key={k}><div style={{fontSize:11, color:C.muted, marginBottom:3}}>{lbl}</div>
-                <input type="number" min="1" max="5" value={edit[k]} onChange={e=>setEdit({...edit, [k]:e.target.value})} style={campoStyle}/></div>
-            ))}
-            <div style={{gridColumn:"1 / -1"}}><div style={{fontSize:11, color:C.muted, marginBottom:3}}>Comentarios y plan de acción</div>
-              <input value={edit.comentarios} onChange={e=>setEdit({...edit, comentarios:e.target.value})} style={campoStyle}/></div>
-          </div>
-          <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", marginTop:12, flexWrap:"wrap", gap:10}}>
-            <div>Puntaje: <b style={{color:calc.grado.c, fontSize:18}}>{calc.global==null?"—":calc.global}</b> <span style={{background:calc.grado.c, color:"#fff", borderRadius:6, padding:"2px 9px", fontSize:12, fontWeight:800}}>{calc.grado.l} · {calc.grado.t}</span>{calc.faltan.length?<span style={{fontSize:11, color:C.accent, marginLeft:8}}>faltan {calc.faltan.length} por capturar</span>:null}</div>
-            <div style={{display:"flex", gap:8}}>
-              <Btn onClick={()=>setEdit(null)} variant="ghost" size="sm">Cancelar</Btn>
-              <Btn onClick={()=>guardarCaptura(false)} variant="ghost" size="sm" disabled={guardando}>{guardando?"Guardando…":"Guardar"}</Btn>
-              <Btn onClick={()=>guardarCaptura(true)} size="sm" disabled={guardando}>🖨️ Guardar y kardex</Btn>
-            </div>
-          </div>
-        </div>
-        );
-      })()}
 
       {lista.length===0 ? (
         <div style={{background:C.card, borderRadius:10, padding:24, textAlign:"center", color:C.muted, border:"1px dashed "+C.border}}>
@@ -6368,8 +6581,9 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
               <span style={{fontWeight:700, color:C.text, fontSize:13, flex:"1 1 200px", minWidth:140}}>{p.nombre}</span>
               <span style={{fontSize:11, color: esApp?"#4caf7d":C.muted, fontWeight: esApp?700:400}}>{esApp?"🧵 Bordador":((PROV_TIPOS.find(t=>t.id===p.tipo)||{}).label||"Maquila")}</span>
               {esApp
-                ? (mes && mes.entregadas>0 ? <span style={{fontSize:11, color:C.muted}}>A tiempo <b style={{color:C.text}}>{(mes.aTiempo/mes.entregadas*100).toFixed(0)}%</b> · Calidad <b style={{color:C.text}}>{(100-mes.nRetra/mes.entregadas*100).toFixed(0)}%</b> · {mes.entregadas} órd.</span> : <span style={{fontSize:11, color:C.muted}}>sin órdenes del mes</span>)
+                ? (mes && (mes.entregadas>0 || calidadApp(mes)!=null) ? <span style={{fontSize:11, color:C.muted}}>{mes.entregadas>0 && <>A tiempo <b style={{color:C.text}}>{(mes.aTiempo/mes.entregadas*100).toFixed(0)}%</b> · </>}Calidad <b style={{color:C.text}}>{calidadApp(mes)==null?"s/d":calidadApp(mes).toFixed(0)+"%"}</b> · {mes.entregadas} órd.{(mes.nRetra||mes.nPonch) ? <> · <b style={{color:"#e0a53a"}}>{(mes.nRetra||0)+(mes.nPonch||0)} retrabajo(s)</b></> : null}</span> : <span style={{fontSize:11, color:C.muted}}>sin órdenes del mes</span>)
                 : (mes ? <span style={{fontSize:11, color:C.muted}}>Compl <b style={{color:C.text}}>{mes.ped?(mes.rec/mes.ped*100).toFixed(0):0}%</b> · Retraso <b style={{color:C.text}}>{mes.ef==null?"s/d":mes.ef.toFixed(0)+"d"}</b> · {money(mes.monto)}</span> : <span style={{fontSize:11, color:C.muted}}>sin datos del mes</span>)}
+              {!esApp && (p.rtProv||[]).length>0 && <span style={{fontSize:11, color:"#e0a53a", fontWeight:700}}>🔁 {p.rtProv.length} retrabajo(s)</span>}
               <span style={{fontSize:20, fontWeight:800, color:g.c, minWidth:34, textAlign:"right"}}>{calc.global==null?"—":calc.global}</span>
             </div>
             <div style={{display:"flex", gap:6, flexWrap:"wrap", marginTop:8}}>
@@ -6377,6 +6591,8 @@ function Proveedores({ esAdmin, onImprimir, ordenes }){
               <button onClick={()=>kardex(p)} style={{border:"1px solid "+C.info+"88", background:"transparent", color:C.info, borderRadius:6, padding:"4px 10px", fontSize:11, fontWeight:700, cursor:"pointer", fontFamily:"inherit"}}>🖨️ Kardex del mes</button>
               {calc.faltan.length>0 && mes ? <span style={{fontSize:10.5, color:C.accent, alignSelf:"center"}}>⚠ faltan {calc.faltan.length} dim. por capturar</span> : null}
             </div>
+            {/* Captura manual: se abre justo debajo del proveedor que se está calificando */}
+            {edit && edit.id === p.id && <div style={{marginTop:10}}>{panelCaptura(p.id)}</div>}
           </div>
         );
       })}

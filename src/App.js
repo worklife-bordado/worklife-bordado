@@ -348,6 +348,40 @@ function comprimirImagen(dataUrl, maxDim, cb) {
     img.src = dataUrl;
   } catch (e) { cb(dataUrl); }
 }
+// Achica las imágenes PNG embebidas en un HTML hasta que el texto quepa en `limite` caracteres.
+// (Un documento de Firestore no puede pasar de 1 MB; el link de firma guarda el PDF completo.)
+async function aligerarHtmlImagenes(html, limite){
+  if (!html || html.length <= limite) return html;
+  const re = /data:image\/png;base64,[A-Za-z0-9+/=]+/g;
+  const originales = [...new Set(html.match(re) || [])].filter(u => u.length > 30000).sort((a, b) => b.length - a.length);
+  const actual = {}; originales.forEach(u => { actual[u] = u; });
+  for (const dim of [520, 400, 300, 220]) {
+    for (const u of originales) {
+      const chica = await new Promise(res => comprimirImagen(u, dim, res));
+      if (chica && chica.length < actual[u].length) { html = html.split(actual[u]).join(chica); actual[u] = chica; }
+    }
+    if (html.length <= limite) break;
+  }
+  // Último recurso: JPEG sobre fondo blanco (el PDF es blanco, así que se ve igual) — mucho más ligero.
+  if (html.length > limite) {
+    for (const u of originales) {
+      const jpg = await new Promise(res => {
+        try {
+          const img = new Image();
+          img.onload = () => { try {
+            const k = Math.min(1, 360 / Math.max(img.width, img.height));
+            const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+            const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+            res(c.toDataURL("image/jpeg", 0.8)); } catch (e) { res(null); } };
+          img.onerror = () => res(null); img.src = actual[u];
+        } catch (e) { res(null); }
+      });
+      if (jpg && jpg.length < actual[u].length) { html = html.split(actual[u]).join(jpg); actual[u] = jpg; }
+      if (html.length <= limite) break;
+    }
+  }
+  return html;
+}
 // Re-comprime las imágenes de logo grandes de una orden (PNG es sin pérdida, no degrada)
 async function recomprimirOrden(orden) {
   try {
@@ -904,14 +938,14 @@ async function buildPdfHtml(orden) {
     ifr.onload = async () => {
       try {
         const d = ifr.contentDocument;
-        try { await Promise.race([d.fonts && d.fonts.ready, new Promise(r => setTimeout(r, 1500))]); } catch (e) {}
+        try { await Promise.race([d.fonts && d.fonts.ready, new Promise(r => setTimeout(r, 700))]); } catch (e) {}
         const st = d.createElement("style");
         st.textContent = "html,body{height:auto!important;min-height:0!important;padding:0!important;margin:0!important;display:block!important}.page{width:215.9mm!important;max-width:215.9mm!important;padding:6mm!important;margin:0!important;flex:none!important;box-sizing:border-box!important}";
         d.head.appendChild(st);
         setTimeout(() => { try { fin(d.querySelector(".page").getBoundingClientRect().height); } catch (e) { fin(null); } }, 60);
       } catch (e) { fin(null); }
     };
-    setTimeout(() => fin(null), 6000);
+    setTimeout(() => fin(null), 2500);   // si tarda (red lenta), se usa la estimación por renglones
     ifr.srcdoc = h;
     document.body.appendChild(ifr);
   });
@@ -2166,6 +2200,8 @@ useEffect(() => {
     }
   };
   const [solicitarFirmaModal, setSolicitarFirmaModal] = useState(false);
+  const [generandoFirma, setGenerandoFirma] = useState(false);
+  const [generandoPdf, setGenerandoPdf] = useState(false);
   const [emailCliente, setEmailCliente] = useState("");
   const [linkFirma, setLinkFirma] = useState("");
   const upd = (f, v) => { if (!puedeEditar) return; setForm(p => ({ ...p, [f]: v })); };
@@ -2776,22 +2812,33 @@ const validarYGuardar = async (cb) => {
           <div style={{display:"flex",gap:8}}>
             <Btn onClick={() => { setSolicitarFirmaModal(false); setEmailCliente(""); setLinkFirma(""); }} variant="ghost" size="sm">Cancelar</Btn>
             <Btn onClick={async () => {
-              if (!emailCliente) return;
-              const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
-              const expiraEn = new Date(Date.now() + 72 * 60 * 60 * 1000);
-             const htmlPdf = await buildPdfHtml(form);
-await setDoc(doc(db, "solicitudesFirma", token), {
-  ordenId: form.id,
-  numeroOrden: form.numero,
-  emailCliente: emailCliente.toLowerCase(),
-  expiraEn,
-  firmado: false,
-  creadoEn: new Date(),
-  htmlPdf
-});
-              const link = `https://worklife-bordado.vercel.app/api/firma?token=${token}&email=${encodeURIComponent(emailCliente)}`;
-              setLinkFirma(link);
-            }} size="sm">Generar Link</Btn>
+              if (generandoFirma) return;
+              const em = String(emailCliente || "").trim();
+              if (!/^\S+@\S+\.\S+$/.test(em)) { alert("Escribe un correo válido del cliente para generar el link de firma."); return; }
+              setGenerandoFirma(true);
+              try {
+                const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+                const expiraEn = new Date(Date.now() + 72 * 60 * 60 * 1000);
+                // El PDF completo se guarda en un solo documento (máx. 1 MB): si los logos lo hacen pesar
+                // de más, se achican sus imágenes solo en esta copia para firma.
+                let htmlPdf = await buildPdfHtml(form);
+                htmlPdf = await aligerarHtmlImagenes(htmlPdf, 880000);
+                if (htmlPdf.length > 1000000) throw new Error("la orden pesa demasiado para el link de firma (" + Math.round(htmlPdf.length / 1024) + " KB; el máximo es ~1,000 KB). Usa logos más ligeros o quita imágenes repetidas.");
+                await setDoc(doc(db, "solicitudesFirma", token), {
+                  ordenId: form.id,
+                  numeroOrden: form.numero,
+                  emailCliente: em.toLowerCase(),
+                  expiraEn,
+                  firmado: false,
+                  creadoEn: new Date(),
+                  htmlPdf
+                });
+                const link = `https://worklife-bordado.vercel.app/api/firma?token=${token}&email=${encodeURIComponent(em)}`;
+                setLinkFirma(link);
+              } catch (e) {
+                alert("No se pudo generar el link de firma: " + ((e && e.message) || e));
+              } finally { setGenerandoFirma(false); }
+            }} size="sm">{generandoFirma ? "Generando…" : "Generar Link"}</Btn>
           </div>
         </>
       ) : (
@@ -2819,7 +2866,17 @@ await setDoc(doc(db, "solicitudesFirma", token), {
         </div>
       </div>
       <div style={{display:"flex",gap:8,marginBottom:20,flexWrap:"wrap"}}>
-        <Btn onClick={async () => { console.log("POSICIONES FORM:", JSON.stringify(form.posiciones)); await onSave(form); await new Promise(r => setTimeout(r, 500)); const html = await buildPdfHtml(form); setPdfHtml(html); }} variant="info" size="sm">🖨 Ver PDF</Btn>
+        <Btn onClick={async () => {
+          if (generandoPdf) return;
+          setGenerandoPdf(true);
+          // Guardar y armar el PDF al mismo tiempo: el PDF sale de lo que hay en pantalla.
+          const guardado = Promise.resolve().then(() => onSave(form)).then(() => null, e => e);
+          try { const html = await buildPdfHtml(form); setPdfHtml(html); }
+          catch (e) { alert("No se pudo generar el PDF: " + ((e && e.message) || e)); }
+          finally { setGenerandoPdf(false); }
+          const errG = await guardado;
+          if (errG && !errG.cancelado) alert("El PDF se generó, pero no se pudo guardar la orden: " + ((errG && errG.message) || errG));
+        }} variant="info" size="sm">{generandoPdf ? "⏳ Generando PDF…" : "🖨 Ver PDF"}</Btn>
                      <Btn onClick={() => { if (!puedeEditar) { alert("No tienes permiso para esta acción."); return; } if (form.correoCliente) setEmailCliente(form.correoCliente); setSolicitarFirmaModal(true); }} variant="ghost" size="sm">✍ Solicitar Firma</Btn>
         <Btn onClick={async () => {
           if (!puedeEditar) { alert("Solo ventas o administración pueden enviar el enlace de seguimiento al cliente."); return; }

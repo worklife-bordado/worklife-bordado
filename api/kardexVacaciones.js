@@ -15,7 +15,28 @@
 // "Cannot read properties of undefined (reading 'length')".
 const { initializeApp, getApps, cert } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
-const { getAuth } = require("firebase-admin/auth");
+// OJO: NO se usa "firebase-admin/auth". Esa parte depende de la librería "jose", que ya solo
+// viene como módulo ES y truena en Vercel con ERR_REQUIRE_ESM al arrancar la función.
+// En su lugar el token se valida con el servicio oficial de Google (Identity Toolkit
+// accounts:lookup): Google revisa firma y vigencia, y solo responde si el token es válido.
+// La clave web es la misma pública que trae App.js (firebaseConfig.apiKey); se puede
+// sobrescribir con la variable FIREBASE_WEB_API_KEY.
+const WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || "AIzaSyAXCwSRQiIr4otv6I3kJVz7IzdgvV8yxxA";
+async function verificarToken(idToken) {
+  const r = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(WEB_API_KEY), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idToken }),
+  });
+  const d = await r.json().catch(() => ({}));
+  const u = r.ok && d && Array.isArray(d.users) ? d.users[0] : null;
+  if (!u || !u.email) {
+    const e = new Error("Sesión no válida o vencida. Cierra sesión y vuelve a entrar.");
+    e.status = 401;
+    throw e;
+  }
+  return { email: u.email, name: u.displayName || "" };
+}
 
 // La conexión a Firebase se abre DENTRO del manejador: si la cuenta de servicio falta o está
 // mal pegada en Vercel, la app recibe el motivo exacto en vez de un "Error 500" sin explicación.
@@ -76,7 +97,7 @@ module.exports = async (req, res) => {
     // 1) Solo administración
     const m = String(req.headers.authorization || "").match(/^Bearer (.+)$/);
     if (!m) return res.status(401).json({ error: "Falta autenticación" });
-    const tok = await getAuth().verifyIdToken(m[1]);
+    const tok = await verificarToken(m[1]);
     const email = String(tok.email || "").toLowerCase();
     const usSnap = await db.collection("config").doc("usuarios").get();
     const us = usSnap.exists ? usSnap.data() : {};
@@ -165,6 +186,6 @@ module.exports = async (req, res) => {
     return res.status(200).json({ ok: true, pendientes, to: para });
   } catch (e) {
     console.error("kardexVacaciones:", e);
-    return res.status(500).json({ error: String((e && e.message) || e) });
+    return res.status((e && e.status) || 500).json({ error: String((e && e.message) || e) });
   }
 };

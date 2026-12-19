@@ -10,7 +10,12 @@
 // Variables de entorno (las mismas de notificarEstatus.js):
 //   RESEND_API_KEY, FIREBASE_SERVICE_ACCOUNT
 
-const admin = require("firebase-admin");
+// Se usa la forma modular de firebase-admin (igual que firma.js, checada.js y ruta-movil.js).
+// La forma antigua (admin.apps / admin.firestore()) truena en la versión instalada en Vercel:
+// "Cannot read properties of undefined (reading 'length')".
+const { initializeApp, getApps, cert } = require("firebase-admin/app");
+const { getFirestore } = require("firebase-admin/firestore");
+const { getAuth } = require("firebase-admin/auth");
 
 // La conexión a Firebase se abre DENTRO del manejador: si la cuenta de servicio falta o está
 // mal pegada en Vercel, la app recibe el motivo exacto en vez de un "Error 500" sin explicación.
@@ -21,8 +26,8 @@ function conectar() {
   if (!raw) throw new Error("Falta la variable FIREBASE_SERVICE_ACCOUNT en Vercel");
   let cred;
   try { cred = JSON.parse(raw); } catch (e) { throw new Error("FIREBASE_SERVICE_ACCOUNT no es un JSON válido"); }
-  if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(cred) });
-  db = admin.firestore();
+  if (!getApps().length) initializeApp({ credential: cert(cred) });
+  db = getFirestore();
   return db;
 }
 
@@ -71,7 +76,7 @@ module.exports = async (req, res) => {
     // 1) Solo administración
     const m = String(req.headers.authorization || "").match(/^Bearer (.+)$/);
     if (!m) return res.status(401).json({ error: "Falta autenticación" });
-    const tok = await admin.auth().verifyIdToken(m[1]);
+    const tok = await getAuth().verifyIdToken(m[1]);
     const email = String(tok.email || "").toLowerCase();
     const usSnap = await db.collection("config").doc("usuarios").get();
     const us = usSnap.exists ? usSnap.data() : {};

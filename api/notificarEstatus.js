@@ -15,14 +15,14 @@
 //                               (p. ej. gerencia@worklife.com.mx). Si no se define,
 //                               el correo sale sin "responder a".
 
-const admin = require("firebase-admin");
+// Forma modular de firebase-admin (la antigua admin.apps truena en la versión de Vercel).
+const { initializeApp, getApps, cert } = require("firebase-admin/app");
+const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
-if (!admin.apps.length) {
-  admin.initializeApp({
-    credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)),
-  });
+if (!getApps().length) {
+  initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
 }
-const db = admin.firestore();
+const db = getFirestore();
 
 // Etapa interna -> mensaje que ve el cliente.
 // Solo estas 4 etapas generan correo; cualquier otra (espera, retrabajo, cancelada) se ignora.
@@ -169,7 +169,7 @@ module.exports = async (req, res) => {
     // ISO: deja registro dentro de la orden de cada aviso enviado (a quién, qué etapa, cuándo, id Resend).
     try {
       await db.collection("ordenes").doc(String(ordenId)).update({
-        avisosEnviados: admin.firestore.FieldValue.arrayUnion({
+        avisosEnviados: FieldValue.arrayUnion({
           etapa, correo, resendId: (data && data.id) || "", fecha: new Date().toISOString(),
         }),
       });

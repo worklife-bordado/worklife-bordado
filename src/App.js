@@ -12443,6 +12443,33 @@ function AppInner() {
       document.removeEventListener("visibilitychange", onVis);
     };
   }, []);
+  // ── Aviso de versión nueva ──
+  // Una pestaña abierta desde antes de un deploy sigue corriendo el código viejo (p. ej. sin la
+  // silueta Chaleco WorkLife → el PDF de esas órdenes sale sin logos). Cada 15 min y al volver a
+  // la app se compara el archivo JS publicado con el que está corriendo; si cambió, se avisa.
+  // Es un fetch pequeño a Vercel: no lee Firestore.
+  const [hayVersionNueva, setHayVersionNueva] = useState(false);
+  useEffect(() => {
+    const RE = /\/(?:static\/js\/main|assets\/index)[.-]([\w-]+)\.js/;
+    const src = Array.from(document.scripts).map(x => x.getAttribute("src") || "").find(x => RE.test(x));
+    const actual = src ? src.match(RE)[1] : null;
+    if (!actual) return;               // en desarrollo no hay hash: no se revisa
+    let vivo = true, ultima = 0;
+    const revisar = async () => {
+      if (document.visibilityState !== "visible" || Date.now() - ultima < 2 * 60 * 1000) return;
+      ultima = Date.now();
+      try {
+        const r = await fetch("/index.html?v=" + Date.now(), { cache: "no-store" });
+        if (!r.ok) return;
+        const m = (await r.text()).match(RE);
+        if (vivo && m && m[1] !== actual) setHayVersionNueva(true);
+      } catch (e) {}
+    };
+    const t = setInterval(revisar, 15 * 60 * 1000);
+    const onVis = () => { if (document.visibilityState === "visible") revisar(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { vivo = false; clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
+  }, []);
   const [vista,    setVista]    = useState("home");
   const [activa,   setActiva]   = useState(null);
   const [semaforo, setSemaforo] = useState("verde");
@@ -13976,6 +14003,12 @@ const cancelar = async (id) => {
 
   return (
     <div style={{minHeight:"100vh",background:C.bg,color:C.text,fontFamily:"'Barlow','Segoe UI',sans-serif"}}>
+      {hayVersionNueva && (
+        <div style={{position:"sticky",top:0,zIndex:2500,background:"#f5a623",color:"#1a1d27",padding:"9px 14px",display:"flex",alignItems:"center",justifyContent:"center",gap:12,flexWrap:"wrap",fontSize:13.5,fontWeight:700}}>
+          <span>🔄 Hay una versión nueva de la app. Guarda lo que estés capturando y actualiza.</span>
+          <button onClick={() => window.location.reload()} style={{background:"#1a1d27",color:"#fff",border:"none",borderRadius:8,padding:"6px 14px",fontWeight:800,cursor:"pointer"}}>Actualizar ahora</button>
+        </div>
+      )}
       {/* Navbar */}
       <div style={{background:C.surface,borderBottom:"1px solid "+C.border,padding:"0 12px",display:"flex",alignItems:"center",minHeight:52,gap:8,marginBottom:16,flexWrap:"wrap"}}>
         <img src={LOGO_WL} alt="WorkLife" style={{height:120,objectFit:"contain",cursor:"pointer"}} onClick={() => setVista("home")}/>

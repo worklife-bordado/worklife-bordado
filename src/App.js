@@ -12545,6 +12545,8 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     if (n.tipo === "ruta") { setVista("rutas"); marcar(); return; }
     if (n.tipo === "resumen") { setVista("lista"); marcar(); return; }
     if (n.tipo === "caja") { setVista("caja"); marcar(); return; }
+    // Vacaciones (también las notificaciones anteriores a este cambio, que no traen tipo).
+    if (n.tipo === "vacaciones" || /^🏖️/.test(String(n.titulo || ""))) { setVista("vacaciones"); marcar(); return; }
     let id = n.ordenId;
     if (id == null || id === "") {
       const m = String(n.titulo || "").match(/#(\d+)/) || String(n.cuerpo || "").match(/#(\d+)/);
@@ -13100,14 +13102,20 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     const yo = String(usuario.email).toLowerCase();
     const rango = `${fmtFechaLarga(rec.inicio)} al ${fmtFechaLarga(rec.fin)} (${rec.dias} día(s))`;
     if (!anterior) {
-      if (rec.supervisorEmail && rec.supervisorEmail !== yo)
-        avisarUsuario(rec.supervisorEmail, "🏖️ Solicitud de vacaciones", `${rec.personaNombre} solicita vacaciones del ${rango}. Revísala y autoriza en Vacaciones.`, "");
+      const msg = `${rec.personaNombre} solicita vacaciones del ${rango}. Revísala y autoriza o rechaza en Vacaciones.`;
+      if (rec.supervisorEmail) {
+        if (rec.supervisorEmail !== yo) avisarUsuario(rec.supervisorEmail, "🏖️ Solicitud de vacaciones", msg, "", "vacaciones");
+      } else {
+        // Sin supervisor asignado (p. ej. un administrador): avisa a los demás administradores.
+        Object.keys(rolesActivos || {}).filter(em => rolesActivos[em] === "admin" && em.toLowerCase() !== yo)
+          .forEach(em => avisarUsuario(em, "🏖️ Solicitud de vacaciones", msg + " (no tiene supervisor asignado)", "", "vacaciones"));
+      }
       return;
     }
     if (anterior.estado !== rec.estado) {
       const txt = rec.estado === "autorizada" ? "fue AUTORIZADA" : rec.estado === "rechazada" ? "fue RECHAZADA" + (rec.motivo ? " (" + rec.motivo + ")" : "") : rec.estado === "cancelada" ? "fue CANCELADA" + (rec.motivo ? " (" + rec.motivo + ")" : "") : "";
-      if (txt && rec.personaEmail && rec.personaEmail !== yo) avisarUsuario(rec.personaEmail, "🏖️ Tus vacaciones", `Tu solicitud de vacaciones del ${rango} ${txt}.`, "");
-      if (rec.estado === "cancelada" && rec.supervisorEmail && rec.supervisorEmail !== yo) avisarUsuario(rec.supervisorEmail, "🏖️ Vacaciones canceladas", `${rec.personaNombre}: la solicitud del ${rango} ${txt}.`, "");
+      if (txt && rec.personaEmail && rec.personaEmail !== yo) avisarUsuario(rec.personaEmail, "🏖️ Tus vacaciones", `Tu solicitud de vacaciones del ${rango} ${txt}.`, "", "vacaciones");
+      if (rec.estado === "cancelada" && rec.supervisorEmail && rec.supervisorEmail !== yo) avisarUsuario(rec.supervisorEmail, "🏖️ Vacaciones canceladas", `${rec.personaNombre}: la solicitud del ${rango} ${txt}.`, "", "vacaciones");
     }
   };
   const enviarKardexVacaciones = async (personaId, para) => {
@@ -13644,10 +13652,10 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
   };
 
   // Aviso a un usuario: campanita en la app + notificación push al celular (si tiene token).
-  const avisarUsuario = async (email, titulo, cuerpo, ordenId) => {
+  const avisarUsuario = async (email, titulo, cuerpo, ordenId, tipo) => {
     if (!email) return;
     try {
-      await addDoc(collection(db, "notificaciones"), { para: email, titulo, cuerpo, ordenId: ordenId != null ? String(ordenId) : "", leida: false, fecha: serverTimestamp() });
+      await addDoc(collection(db, "notificaciones"), { para: email, titulo, cuerpo, ordenId: ordenId != null ? String(ordenId) : "", ...(tipo ? { tipo } : {}), leida: false, fecha: serverTimestamp() });
     } catch (e) {}
     try {
       const snap = await getDocs(query(collection(db, "fcmTokens"), where("email", "==", email)));

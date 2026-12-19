@@ -13087,8 +13087,10 @@ getToken(messaging, { vapidKey: process.env.REACT_APP_FCM_VAPID_KEY })
     const token = await auth.currentUser.getIdToken();
     const r = await fetch("/api/kardexVacaciones", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
       body: JSON.stringify({ personaId, para }) });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error || ("Error " + r.status));
+    const txt = await r.text().catch(() => "");
+    let d = {}; try { d = JSON.parse(txt); } catch (e) {}
+    // Si el servidor no responde JSON (p. ej. la función de Vercel se cae al arrancar), se muestra su texto.
+    if (!r.ok) throw new Error(d.error || ("Error " + r.status + (txt ? " — " + txt.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180) : "")));
     return d;
   };
   const subirCartaVacaciones = async (file, id) => {

@@ -90,6 +90,33 @@ function estadoTxt(s, hoy) {
   return { solicitada: "Pendiente de autorizar", rechazada: "Rechazada", cancelada: "Cancelada" }[s.estado] || s.estado;
 }
 
+// Saldo: MISMA lógica que infoVacaciones() de App.js (dos modos de arranque).
+//  a) "Saldo al día" (vacSaldoInicial + vacSaldoFecha): ese saldo ya incluye todo lo anterior;
+//     se suman los aniversarios cumplidos DESPUÉS de la fecha de captura y se restan las
+//     solicitudes que empiezan en o después de esa fecha.
+//  b) Antiguo (vacArrastre + vacInicioPeriodo): arrastre + derechos desde el periodo inicial
+//     − solicitudes de esos periodos.
+function calcSaldo(persona, sols, hoy) {
+  const N = aniosServicio(persona.fechaIngreso, hoy);
+  if (persona.vacSaldoFecha && persona.vacSaldoInicial !== "" && persona.vacSaldoInicial != null) {
+    const corte = String(persona.vacSaldoFecha).slice(0, 10);
+    const N0 = aniosServicio(persona.fechaIngreso, corte);
+    let derechoNuevo = 0;
+    for (let n = N0 + 1; n <= N; n++) derechoNuevo += diasVacLey(n);
+    const inicial = Number(persona.vacSaldoInicial) || 0;
+    const consideradas = sols.filter(s => cuenta(s) && String(s.inicio || "") >= corte);
+    const usados = consideradas.reduce((t, s) => t + (Number(s.dias) || 0), 0);
+    return { modo: "saldo", N, corte, inicial, derechoNuevo, usados, consideradas, pendientes: inicial + derechoNuevo - usados };
+  }
+  const nIni = Math.max(1, Number(persona.vacInicioPeriodo) || N || 1);
+  let derecho = 0;
+  for (let n = nIni; n <= N; n++) derecho += diasVacLey(n);
+  const arrastre = Number(persona.vacArrastre) || 0;
+  const consideradas = sols.filter(s => cuenta(s) && (Number(s.periodo) || 0) >= nIni);
+  const usados = consideradas.reduce((t, s) => t + (Number(s.dias) || 0), 0);
+  return { modo: "periodos", N, arrastre, derecho, usados, consideradas, pendientes: arrastre + derecho - usados };
+}
+
 module.exports = async (req, res) => {
   if (req.method !== "POST") return res.status(405).json({ error: "Método no permitido" });
   try {
@@ -115,19 +142,14 @@ module.exports = async (req, res) => {
     const hoy = hoyMX();
     const vSnap = await db.collection("vacaciones").where("personaId", "==", personaId).get();
     const sols = vSnap.docs.map(d => d.data());
-    const N = aniosServicio(persona.fechaIngreso, hoy);
-    const nIni = Math.max(1, Number(persona.vacInicioPeriodo) || N || 1);
-    let derecho = 0;
-    for (let n = nIni; n <= N; n++) derecho += diasVacLey(n);
-    const arrastre = Number(persona.vacArrastre) || 0;
-    const usados = sols.filter(s => cuenta(s) && (Number(s.periodo) || 0) >= nIni).reduce((t, s) => t + (Number(s.dias) || 0), 0);
-    const pendientes = arrastre + derecho - usados;
+    const k = calcSaldo(persona, sols, hoy);
+    const { N, usados, pendientes } = k;
     const proxAniv = aniversario(persona.fechaIngreso, N + 1);
 
     // 3) Correo
     const nombreCorto = String(saludo || "").trim() || String(persona.nombre || "").split(" ")[0];
     const firmante = String(tok.name || "").trim();
-    const filas = sols.slice().sort((a, b) => String(b.inicio).localeCompare(String(a.inicio))).map(s => `
+    const filas = k.consideradas.slice().sort((a, b) => String(b.inicio).localeCompare(String(a.inicio))).map(s => `
       <tr>
         <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${esc(fechaLarga(s.inicio))} al ${esc(fechaLarga(s.fin))}</td>
         <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:center">${esc(s.dias)}</td>
@@ -150,9 +172,13 @@ module.exports = async (req, res) => {
         <div style="background:#ffffff;border-radius:12px;padding:20px 22px;margin-top:14px;font-size:13px;line-height:1.55;color:#374151">
           <div style="font-weight:bold;font-size:14px;color:#111827;margin-bottom:8px">Tu kardex de vacaciones al ${esc(fechaLarga(hoy))}</div>
           Fecha de ingreso: ${esc(fechaLarga(persona.fechaIngreso))} · Años de servicio cumplidos: ${esc(N)}<br>
-          Días que te corresponden en tu periodo actual (art. 76 LFT): ${esc(diasVacLey(N))}<br>
-          ${arrastre ? "Días pendientes de años anteriores: " + esc(arrastre) + "<br>" : ""}
-          Días tomados o solicitados: ${esc(usados)}<br>
+          ${k.modo === "saldo"
+            ? "Saldo pendiente registrado al " + esc(fechaLarga(k.corte)) + ": " + esc(k.inicial) + " día(s)<br>"
+              + (k.derechoNuevo ? "Días generados por aniversarios posteriores: " + esc(k.derechoNuevo) + "<br>" : "")
+              + "Días tomados o solicitados desde el " + esc(fechaLarga(k.corte)) + ": " + esc(usados) + "<br>"
+            : "Días que te corresponden en tu periodo actual (art. 76 LFT): " + esc(diasVacLey(N)) + "<br>"
+              + (k.arrastre ? "Días pendientes de años anteriores: " + esc(k.arrastre) + "<br>" : "")
+              + "Días tomados o solicitados: " + esc(usados) + "<br>"}
           Tu próximo aniversario es el ${esc(fechaLarga(proxAniv))} (te corresponderán ${esc(diasVacLey(N + 1))} días).
           ${filas ? `<table style="width:100%;border-collapse:collapse;margin-top:12px;font-size:13px">
             <tr style="background:#f3f4f6"><th style="text-align:left;padding:6px 8px">Periodo</th><th style="padding:6px 8px">Días</th><th style="text-align:left;padding:6px 8px">Estatus</th></tr>
